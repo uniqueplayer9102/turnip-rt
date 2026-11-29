@@ -457,8 +457,8 @@ rd_emit_buffers(struct rd_device *device, struct fd_ringbuffer *ring,
       bool metadata = dispatch->sampling_addresses && i == dispatch->pipeline->sampling_buffer;
       const struct rd_descriptor *desc = metadata ? NULL :
          &dispatch->descriptors[dispatch->pipeline->buffer_descriptors[i]];
-      uint32_t bytes = metadata ? 128 : desc->buffer ? desc->range : 0;
-      OUT_RING(ring, A5XX_SSBO_1_0_WIDTH(bytes));
+      uint32_t bytes = metadata ? 128 : desc->buffer ? align64(desc->range, 4) : 0;
+      OUT_RING(ring, A5XX_SSBO_1_0_WIDTH(bytes & 0xffff));
       OUT_RING(ring, A5XX_SSBO_1_1_HEIGHT(bytes >> 16));
    }
    OUT_PKT7(ring, CP_LOAD_STATE4, 3 + 2 * count);

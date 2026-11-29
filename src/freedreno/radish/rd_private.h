@@ -153,6 +153,7 @@ struct rd_memory {
    struct vk_device_memory vk;
    struct fd_bo *bo;
    void *map;
+   VkDeviceSize map_offset, map_end;
    bool cached;
 };
 struct rd_buffer {

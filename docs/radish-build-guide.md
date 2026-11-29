@@ -25,8 +25,7 @@ Minimal configuration, matching the README:
 ```sh
 cd /home/uni/turnip-rt
 meson setup build -Dvulkan-drivers=radish -Dplatforms=wayland
-ninja -C build/ src/freedreno/radish/libvulkan_radish.so \
-                 src/freedreno/radish/radish_icd.json
+meson compile -C build vulkan_radish radish_icd
 ```
 
 Build only the driver in the already configured tree:
@@ -57,8 +56,8 @@ with a different return type, extend that regex. When you add a helper that
 should be tested, add it to the extraction list rather than copying code into
 the test file.
 
-The Meson suite currently registers `radish-correctness_unit`,
-`radish-fp16_layout`, and `radish-gmem_damage`.
+The Radish suite also runs the FP16 layout, GMEM clear/damage, multi-draw and
+NIR subword-access regression tests. None of these host tests needs a GPU.
 
 ## 3. aarch64 build (pmbootstrap chroot)
 

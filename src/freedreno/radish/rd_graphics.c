@@ -374,12 +374,9 @@ rd_gfx_compile(struct rd_device *device, struct rd_pipeline *pipeline,
    bool lowered = rd_nir_lower_compute_resources(nir, rd_pipeline_resource, shader->res,
                                                  &shader->res->resource_usage);
    bool buffers = lowered && rd_lower_stage_buffers(nir, shader->res);
-   bool widened = buffers && (nir->info.stage == MESA_SHADER_FRAGMENT ||
-                              rd_nir_lower_subword_storage(nir));
-   bool robust = widened && (!device->vk.enabled_features.robustBufferAccess ||
-                             rd_nir_lower_robust_buffers(nir));
    bool fragment = nir->info.stage == MESA_SHADER_FRAGMENT;
-   if (!lowered || !buffers || !widened || !robust ||
+   if (!buffers || !rd_nir_lower_buffer_accesses(nir, device->vk.enabled_features.robustBufferAccess,
+                                                 !fragment) ||
        (!fragment && shader->res->resource_usage.image_count) ||
        shader->res->buffer_count > RD_GFX_MAX_BUFFERS) {
       if (debug_get_bool_option("RADISH_DEBUG_ERRORS", false)) {
@@ -1326,6 +1323,21 @@ rd_CmdDrawMultiIndexedEXT(VkCommandBuffer handle, uint32_t draw_count,
    }
 }
 
+static bool
+rd_indirect_range_valid(VkDeviceSize size, VkDeviceSize offset, uint32_t count,
+                        uint32_t stride, VkDeviceSize command_size)
+{
+   if (offset & 3)
+      return false;
+   if (!count)
+      return true;
+   if (offset > size || command_size > size - offset)
+      return false;
+   /* Stride is ignored when no second command will be read. */
+   return count == 1 || (stride >= command_size && !(stride & 3) &&
+                         (VkDeviceSize)(count - 1) * stride <= size - offset - command_size);
+}
+
 static void
 rd_record_indirect(VkCommandBuffer handle, VkBuffer buffer, VkDeviceSize offset,
                    uint32_t count, uint32_t stride, bool indexed)
@@ -1336,11 +1348,7 @@ rd_record_indirect(VkCommandBuffer handle, VkBuffer buffer, VkDeviceSize offset,
                                               sizeof(VkDrawIndirectCommand);
    if ((indexed && !command->index_buffer) || !indirect || !indirect->memory ||
        !(indirect->vk.usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) ||
-       (offset & 3) || stride < command_size || (stride & 3) ||
-       (count && (offset > indirect->vk.size ||
-                  indirect->vk.size - offset < command_size ||
-                  (VkDeviceSize)(count - 1) >
-                     (indirect->vk.size - offset - command_size) / stride))) {
+       !rd_indirect_range_valid(indirect->vk.size, offset, count, stride, command_size)) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
       return;
    }

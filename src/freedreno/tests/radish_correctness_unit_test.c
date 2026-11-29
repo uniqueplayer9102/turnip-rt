@@ -167,7 +167,7 @@ typedef struct nir_mem_access_size_align {
 #include "subword_under_test.h"
 #include "blit_src_under_test.h"
 
-struct vk_device_extension_table { bool KHR_swapchain, KHR_incremental_present; };
+struct vk_device_extension_table { bool KHR_swapchain, KHR_incremental_present, GOOGLE_display_timing; };
 #include "device_extensions_under_test.h"
 
 struct rd_image_level { VkDeviceSize array_pitch; };
@@ -212,6 +212,22 @@ struct vk_sync_wait { struct vk_sync *sync; };
 struct VkPipelineVertexInputDivisorStateCreateInfoEXT;
 #define vk_find_struct_const(pnext, type) ((void)(pnext), (void *)NULL)
 #include "vertex_input_under_test.h"
+
+static void test_indirect_ranges(void)
+{
+   const size_t sizes[] = {sizeof(VkDrawIndirectCommand), sizeof(VkDrawIndexedIndirectCommand)};
+   for (unsigned i = 0; i < 2; i++) {
+      size_t cmd = sizes[i];
+      assert(rd_indirect_range_valid(4, 4, 0, 0, cmd));
+      assert(rd_indirect_range_valid(4 + cmd, 4, 1, 0, cmd));
+      assert(rd_indirect_range_valid(4 + cmd, 4, 1, 3, cmd));
+      assert(!rd_indirect_range_valid(4 + cmd - 1, 4, 1, 0, cmd));
+      assert(!rd_indirect_range_valid(64, 0, 2, 0, cmd));
+      assert(!rd_indirect_range_valid(64, 0, 2, cmd + 1, cmd));
+      assert(rd_indirect_range_valid(2 * cmd + 4, 0, 2, cmd + 4, cmd));
+      assert(!rd_indirect_range_valid(2 * cmd + 3, 0, 2, cmd + 4, cmd));
+   }
+}
 #include "query_range_under_test.h"
 
 #include "ycbcr_conversion_state_under_test.h"
@@ -228,7 +244,30 @@ struct rd_set_layout {
    struct vk_sampler_state *immutable_sampler_states;
    struct rd_binding bindings[8];
 };
-struct rd_memory { struct { VkDeviceSize size; } vk; struct fd_bo *bo; };
+struct rd_memory {
+   struct { VkDeviceSize size; } vk;
+   struct fd_bo *bo;
+   void *map;
+   VkDeviceSize map_offset, map_end;
+};
+#include "mapped_range_under_test.h"
+
+static void test_partial_mapping(void)
+{
+   struct rd_memory mem = { .vk.size = 8192, .map = &mem, .map_offset = 1024, .map_end = 4096 };
+   VkMappedMemoryRange range = { .offset = 2048, .size = VK_WHOLE_SIZE };
+   VkDeviceSize size;
+   assert(rd_mapped_range_size(&mem, &range, &size) && size == 2048);
+   range.size = 128;
+   assert(rd_mapped_range_size(&mem, &range, &size) && size == 128);
+   range.size = 2049;
+   assert(!rd_mapped_range_size(&mem, &range, &size));
+   range.offset = 0;
+   assert(!rd_mapped_range_size(&mem, &range, &size));
+   range.offset = mem.map_end;
+   range.size = VK_WHOLE_SIZE;
+   assert(!rd_mapped_range_size(&mem, &range, &size));
+}
 struct vk_buffer { VkDeviceSize size; };
 struct rd_buffer { struct vk_buffer vk; struct rd_memory *memory; VkDeviceSize offset; };
 
@@ -1566,11 +1605,11 @@ static void test_image_pitch(void)
 
 static void test_device_extensions(void)
 {
-   struct vk_device_extension_table extensions = {true, true};
+   struct vk_device_extension_table extensions = {true, true, true};
    rd_device_extensions_for_mode(&extensions, true);
-   assert(extensions.KHR_swapchain && extensions.KHR_incremental_present);
+   assert(extensions.KHR_swapchain && extensions.KHR_incremental_present && extensions.GOOGLE_display_timing);
    rd_device_extensions_for_mode(&extensions, false);
-   assert(!extensions.KHR_swapchain && !extensions.KHR_incremental_present);
+   assert(!extensions.KHR_swapchain && !extensions.KHR_incremental_present && !extensions.GOOGLE_display_timing);
 }
 
 static void test_blit_src(void)
@@ -1765,6 +1804,8 @@ int main(void)
    test_device_extensions();
    test_blit_src();
    test_subword();
+   test_partial_mapping();
+   test_indirect_ranges();
    test_multiview(); test_trace();
    struct rd_device device = {0};
    assert(rd_init_border_colors(&device) == VK_ERROR_OUT_OF_HOST_MEMORY);

@@ -136,6 +136,8 @@ rd_MapMemory2(VkDevice handle, const VkMemoryMapInfo *info, void **out)
    if (!base)
       return VK_ERROR_MEMORY_MAP_FAILED;
    memory->map = base;
+   memory->map_offset = info->offset;
+   memory->map_end = info->size == VK_WHOLE_SIZE ? memory->vk.size : info->offset + info->size;
    *out = (uint8_t *)base + info->offset;
    return VK_SUCCESS;
 }
@@ -146,7 +148,19 @@ rd_UnmapMemory2(VkDevice handle, const VkMemoryUnmapInfo *info)
    VK_FROM_HANDLE(rd_memory, memory, info->memory);
    __sync_synchronize();
    memory->map = NULL;
+   memory->map_offset = memory->map_end = 0;
    return VK_SUCCESS;
+}
+
+static bool
+rd_mapped_range_size(const struct rd_memory *memory, const VkMappedMemoryRange *range,
+                     VkDeviceSize *size)
+{
+   if (!memory->map || range->offset < memory->map_offset || range->offset >= memory->map_end)
+      return false;
+   VkDeviceSize remaining = memory->map_end - range->offset;
+   *size = range->size == VK_WHOLE_SIZE ? remaining : range->size;
+   return *size <= remaining;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -157,11 +171,9 @@ rd_FlushMappedMemoryRanges(VkDevice handle, uint32_t count,
       VK_FROM_HANDLE(rd_memory, memory, ranges[i].memory);
       if (!memory->cached)
          continue;
-      if (!memory->map || ranges[i].offset >= memory->vk.size ||
-          (ranges[i].size != VK_WHOLE_SIZE && ranges[i].size > memory->vk.size - ranges[i].offset))
+      VkDeviceSize size;
+      if (!rd_mapped_range_size(memory, &ranges[i], &size))
          return VK_ERROR_MEMORY_MAP_FAILED;
-      VkDeviceSize size = ranges[i].size == VK_WHOLE_SIZE ?
-         memory->vk.size - ranges[i].offset : ranges[i].size;
       util_flush_range((uint8_t *)memory->map + ranges[i].offset, size);
    }
    __sync_synchronize();
@@ -177,13 +189,11 @@ rd_InvalidateMappedMemoryRanges(VkDevice handle, uint32_t count,
       VK_FROM_HANDLE(rd_memory, memory, ranges[i].memory);
       if (!memory->cached)
          continue;
-      if (!memory->map || ranges[i].offset >= memory->vk.size ||
-          (ranges[i].size != VK_WHOLE_SIZE && ranges[i].size > memory->vk.size - ranges[i].offset))
+      VkDeviceSize size;
+      if (!rd_mapped_range_size(memory, &ranges[i], &size))
          return VK_ERROR_MEMORY_MAP_FAILED;
       if (fd_bo_cpu_prep(memory->bo, device->pipe, FD_BO_PREP_READ))
          return VK_ERROR_DEVICE_LOST;
-      VkDeviceSize size = ranges[i].size == VK_WHOLE_SIZE ?
-         memory->vk.size - ranges[i].offset : ranges[i].size;
       util_flush_inval_range((uint8_t *)memory->map + ranges[i].offset, size);
    }
    __sync_synchronize();

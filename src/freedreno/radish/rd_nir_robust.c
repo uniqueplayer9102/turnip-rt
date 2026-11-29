@@ -165,7 +165,7 @@ rd_robust_instruction(nir_builder *b, nir_instr *instr, void *data)
    }
 }
 
-bool
+static bool
 rd_nir_lower_robust_buffers(nir_shader *shader)
 {
    struct rd_robust_state state = {0};
@@ -193,7 +193,7 @@ rd_subword_storage_access(nir_intrinsic_op intrin, uint8_t bytes, uint8_t bit_si
    };
 }
 
-bool
+static bool
 rd_nir_lower_subword_storage(nir_shader *shader)
 {
    bool found = false;
@@ -233,4 +233,16 @@ rd_nir_lower_subword_storage(nir_shader *shader)
       NIR_PASS(_, shader, nir_lower_mem_access_bit_sizes, &options);
    }
    return true;
+}
+
+bool
+rd_nir_lower_buffer_accesses(nir_shader *shader, bool robust, bool widen_subwords)
+{
+   /* Check the shader's byte range, not the aligned word used to implement
+    * it. Widened loads extract only the requested lanes; partial stores
+    * use masked atomics. Radish buffer bindings have word-aligned backing.
+    */
+   if (robust && !rd_nir_lower_robust_buffers(shader))
+      return false;
+   return !widen_subwords || rd_nir_lower_subword_storage(shader);
 }

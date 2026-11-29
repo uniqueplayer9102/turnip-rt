@@ -131,6 +131,7 @@ rd_device_extensions_for_mode(struct vk_device_extension_table *extensions, bool
    if (!graphics) {
       extensions->KHR_swapchain = false;
       extensions->KHR_incremental_present = false;
+      extensions->GOOGLE_display_timing = false;
    }
 }
 

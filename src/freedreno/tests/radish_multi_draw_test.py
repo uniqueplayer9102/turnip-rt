@@ -14,7 +14,7 @@ def main():
     tests = Path(__file__).resolve().parent
     source = (args.source or tests.parent / 'radish/rd_graphics.c').read_text()
     functions = source[source.index('static struct rd_draw *\nrd_record_multi_draw('):
-                       source.index('\nstatic void\nrd_record_indirect(')]
+                       source.index('\nstatic bool\nrd_indirect_range_valid(')]
     with tempfile.TemporaryDirectory(prefix='radish-multi-draw-test-') as directory:
         directory = Path(directory)
         (directory / 'multi_draw_under_test.h').write_text(functions + '\n')

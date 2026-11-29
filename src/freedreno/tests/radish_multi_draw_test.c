@@ -46,8 +46,9 @@ rd_render_append_draw(struct rd_command_buffer *command, struct rd_render *rende
    *draw = *state;
    return draw;
 }
-static struct rd_draw *rd_record_draw(struct rd_command_buffer *command)
+static struct rd_draw *rd_record_draw(struct rd_command_buffer *command, bool ordinary)
 {
+   assert(!ordinary);
    command->snapshots++;
    struct rd_draw state = { .barrier = command->count == 0,
                            .descriptors = &command->snapshots };

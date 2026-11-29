@@ -83,11 +83,20 @@ if with_radish_vk
     args : [files('tests/radish_correctness_unit_test.py'), '--include', meson.project_source_root() / 'include'],
     suite : ['freedreno', 'radish'],
   )
-  foreach name : ['fp16_layout', 'gmem_damage']
+  foreach name : ['fp16_layout', 'gmem_clear', 'gmem_damage', 'multi_draw']
     test('radish-' + name,
       prog_python,
       args : files('tests/radish_' + name + '_test.py'),
       suite : ['freedreno', 'radish'],
     )
   endforeach
+  test('radish-subword',
+    executable('radish-subword-test',
+      files('tests/radish_subword_test.c', 'radish/rd_nir_robust.c'),
+      include_directories : [inc_freedreno, inc_include, inc_src],
+      dependencies : [idep_nir],
+      build_by_default : false,
+    ),
+    suite : ['freedreno', 'radish'],
+  )
 endif

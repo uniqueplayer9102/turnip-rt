@@ -323,7 +323,8 @@ rd_make_resource(const struct rd_descriptor *descriptor, struct rd_resource *out
          buffer = descriptor->buffer;
          format = VK_FORMAT_R32_UINT;
          offset = descriptor->offset;
-         elements = descriptor->range / 4;
+         /* A byte/halfword load may fetch the last partial R32 word. */
+         elements = DIV_ROUND_UP(descriptor->range, 4);
       } else {
          return false;
       }
@@ -757,7 +758,7 @@ rd_emit_stage_ibos(struct rd_device *device, struct fd_ringbuffer *ring,
       OUT_RING(ring, 0);
       for (unsigned i = 0; i < count; i++) {
          const struct rd_descriptor *desc = &descriptors[stage->buffer_descriptors[i]];
-         uint32_t bytes = desc->buffer ? desc->range : 0;
+         uint32_t bytes = desc->buffer ? align64(desc->range, 4) : 0;
          OUT_RING(ring, A5XX_SSBO_1_0_WIDTH(bytes & 0xffff));
          OUT_RING(ring, A5XX_SSBO_1_1_HEIGHT(bytes >> 16));
       }

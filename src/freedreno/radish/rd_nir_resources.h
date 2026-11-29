@@ -27,7 +27,6 @@ bool rd_nir_lower_compute_resources(struct nir_shader *shader,
    rd_nir_resource_resolver resolve, void *data,
    struct rd_nir_resource_usage *usage);
 
-bool rd_nir_lower_robust_buffers(struct nir_shader *shader);
-bool rd_nir_lower_subword_storage(struct nir_shader *shader);
+bool rd_nir_lower_buffer_accesses(struct nir_shader *shader, bool robust, bool widen_subwords);
 
 #endif

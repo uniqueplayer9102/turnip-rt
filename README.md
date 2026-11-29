@@ -63,11 +63,13 @@ through freedreno's `fd_pipe`/`fd_device` layer. It is selected with the
 
 ```sh
 meson setup build -Dvulkan-drivers=radish -Dplatforms=wayland
-ninja -C build/ src/freedreno/radish/libvulkan_radish.so src/freedreno/radish/radish_icd.json
+meson compile -C build vulkan_radish radish_icd
 ```
 
 The resulting library installs as `libvulkan_radish.so` and is selected through
-the Vulkan loader's ICD JSON, e.g. `VK_ICD_FILENAMES=/path/to/radish_icd.json`.
+the Vulkan loader's ICD JSON, e.g. `VK_DRIVER_FILES=/path/to/radish_icd.aarch64.json`.
+Meson selects the manifest suffix for the target architecture. For an uninstalled
+build, point the manifest's `library_path` at the built library before using it.
 
 Radish is in `needs_flex_bison`, so the radish build pulls in flex and bison
 like the other Vulkan drivers.

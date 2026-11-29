@@ -30,6 +30,7 @@ def main():
     graphics = (driver / 'rd_graphics.c').read_text()
     trace = (driver / 'rd_trace.c').read_text()
     resources = (driver / 'rd_resources.c').read_text()
+    pipeline = (driver / 'rd_pipeline.c').read_text()
     cache = (driver / 'rd_pipeline_cache.cpp').read_text()
     instance = (driver / 'rd_instance.c').read_text()
     queue = (driver / 'rd_queue.c').read_text()
@@ -56,11 +57,6 @@ def main():
     assert '&vk_common_physical_device_entrypoints, false)' in instance
     assert '.KHR_xcb_surface = true,' in instance
     assert 'util_dynarray_append(' not in graphics
-    pipeline = (driver / 'rd_pipeline.c').read_text()
-    assert pipeline.index('rd_nir_lower_subword_storage(nir)') < pipeline.index(
-       'rd_nir_lower_robust_buffers(nir)')
-    assert graphics.index('rd_nir_lower_subword_storage(nir)') < graphics.index(
-       'rd_nir_lower_robust_buffers(nir)')
     assert re.search(r'if \(draw->rasterizer_discard\)\s*\n\s*nr = 0;', graphics)
     assert re.search(r'rd_CmdWaitEvents2\([\s\S]{0,600}?if \(command->render\)', event)
     assert re.search(r'rd_CmdWriteTimestamp2\([\s\S]{0,600}?if \(command->render\)', query)
@@ -115,6 +111,8 @@ def main():
             extract((driver / 'rd_image.c').read_text(), 'rd_image_required_blit_src'))
         (directory / 'device_extensions_under_test.h').write_text(
             extract(instance, 'rd_device_extensions_for_mode'))
+        (directory / 'mapped_range_under_test.h').write_text(
+            extract((driver / 'rd_memory.c').read_text(), 'rd_mapped_range_size'))
         (directory / 'image_pitch_under_test.h').write_text(
             extract((driver / 'rd_image.c').read_text(), 'rd_image_sampled_pitch_supported'))
         image_h = (vk_runtime / 'vk_image.h').read_text()
@@ -162,7 +160,7 @@ def main():
                                               'rd_render_exports_fence',
                                               'rd_render_query_before_work')))
         (directory / 'vertex_input_under_test.h').write_text(
-            extract(graphics, 'rd_vertex_input_valid'))
+            extract(graphics, 'rd_vertex_input_valid') + extract(graphics, 'rd_indirect_range_valid'))
         (directory / 'query_range_under_test.h').write_text(
             extract(query, 'rd_query_range'))
         (directory / 'push_constants_under_test.h').write_text(
