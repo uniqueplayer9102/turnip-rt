@@ -48,9 +48,21 @@ static int compare_double(const void *a, const void *b)
    double x = *(const double *)a, y = *(const double *)b;
    return (x > y) - (x < y);
 }
+/* Change both values between draws so stale or misaddressed uploads show up. */
+static void draw_push_scene(VkCommandBuffer command, VkPipelineLayout layout)
+{
+   for (unsigned i = 0; i < N; i++) {
+      if (i == 37) continue;
+      uint32_t first = 7 + (i % 2) * 4, second = first + 1;
+      vkCmdPushConstants(command, layout, VK_SHADER_STAGE_VERTEX_BIT, 252, 4, &first);
+      vkCmdPushConstants(command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 20, 4, &second);
+      vkCmdDraw(command, 6, 2, i * 6, first);
+   }
+}
 int main(int argc, char **argv)
 {
-   if (argc != 3) return 2;
+   int push_ranges = argc == 4 && !strcmp(argv[3], "--push-ranges");
+   if (argc != 3 && !push_ranges) return 2;
    VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
       .apiVersion = VK_API_VERSION_1_1 };
    VkInstanceCreateInfo ii = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
@@ -70,7 +82,10 @@ int main(int argc, char **argv)
    VkPhysicalDeviceProperties2 properties = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
       .pNext = &multi_properties };
    vkGetPhysicalDeviceProperties2(physical, &properties);
-   if (!multi_feature.multiDraw || multi_properties.maxMultiDrawCount < 1024) {
+   if (push_ranges && properties.properties.limits.maxPushConstantsSize < 256) {
+      fprintf(stderr, "push range probe requires 256 bytes of push constants\n"); return 3;
+   }
+   if (!push_ranges && (!multi_feature.multiDraw || multi_properties.maxMultiDrawCount < 1024)) {
       fprintf(stderr, "MULTI_DRAW unavailable\n"); return 3;
    }
    printf("DEVICE %s maxMultiDrawCount=%u\n", properties.properties.deviceName,
@@ -80,12 +95,12 @@ int main(int argc, char **argv)
    VkDeviceQueueCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
       .queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &priority };
    VkDeviceCreateInfo di = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-      .pNext = &multi_feature, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi,
-      .enabledExtensionCount = 1, .ppEnabledExtensionNames = &extension };
+      .pNext = push_ranges ? NULL : &multi_feature, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi,
+      .enabledExtensionCount = push_ranges ? 0 : 1, .ppEnabledExtensionNames = &extension };
    CHECK(vkCreateDevice(physical, &di, NULL, &device));
    PFN_vkCmdDrawMultiEXT multi = (PFN_vkCmdDrawMultiEXT)vkGetDeviceProcAddr(device, "vkCmdDrawMultiEXT");
    PFN_vkCmdDrawMultiIndexedEXT indexed = (PFN_vkCmdDrawMultiIndexedEXT)vkGetDeviceProcAddr(device, "vkCmdDrawMultiIndexedEXT");
-   if (!multi || !indexed) return 3;
+   if (!push_ranges && (!multi || !indexed)) return 3;
    VkQueue queue;
    vkGetDeviceQueue(device, 0, 0, &queue);
    VkImageCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -140,8 +155,10 @@ int main(int argc, char **argv)
       .dstSet = set, .descriptorCount = 1, .descriptorType = binding.descriptorType,
       .pBufferInfo = &buffer_info };
    vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
+   VkPushConstantRange ranges[] = {{VK_SHADER_STAGE_VERTEX_BIT,252,4}, {VK_SHADER_STAGE_FRAGMENT_BIT,20,4}};
    VkPipelineLayoutCreateInfo pli = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-      .setLayoutCount = 1, .pSetLayouts = &set_layout };
+      .setLayoutCount = 1, .pSetLayouts = &set_layout,
+      .pushConstantRangeCount = push_ranges ? 2 : 0, .pPushConstantRanges = ranges };
    VkPipelineLayout layout;
    CHECK(vkCreatePipelineLayout(device, &pli, NULL, &layout));
    VkAttachmentDescription attachment = { .format = ici.format, .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -243,27 +260,32 @@ int main(int argc, char **argv)
       .clearValueCount = 1, .pClearValues = &clear };
    VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
    uint8_t baseline[W*H*4];
-   for (unsigned mode = 0; mode < 7; mode++) {
+   for (unsigned mode = 0; mode < (push_ranges ? 2u : 7u); mode++) {
       unsigned kind = mode < 4 ? mode : mode - 3;
+      int use_secondary = push_ranges ? mode == 1 : mode >= 4;
       for (unsigned i = 0; i < N; i++) for (unsigned k = 0; k < 6; k++)
          ((uint32_t *)maps[1])[i*6+k] = i*6+k-(kind == 2 ? indices[i+1].info.vertexOffset : -6);
       CHECK(vkResetCommandBuffer(command, 0));
       CHECK(vkBeginCommandBuffer(command, &begin));
-      vkCmdBeginRenderPass(command, &begin_pass, mode < 4 ?
-         VK_SUBPASS_CONTENTS_INLINE : VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
-      VkCommandBuffer draw_command = mode < 4 ? command : secondary;
-      if (mode >= 4) {
+      vkCmdBeginRenderPass(command, &begin_pass, use_secondary ?
+         VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
+      VkCommandBuffer draw_command = use_secondary ? secondary : command;
+      if (use_secondary) {
          CHECK(vkResetCommandBuffer(secondary, 0));
          CHECK(vkBeginCommandBuffer(secondary, &secondary_begin));
       }
       vkCmdBindPipeline(draw_command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
       vkCmdBindDescriptorSets(draw_command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
       vkCmdBindIndexBuffer(draw_command, buffers[1], 0, VK_INDEX_TYPE_UINT32);
-      multi(draw_command, 0, NULL, 2, 7, 0);
-      indexed(draw_command, 0, NULL, 2, 7, 0, NULL);
-      multi(draw_command, N+2, &draws[0].info, 0, 7, sizeof(draws[0]));
-      indexed(draw_command, N+2, &indices[0].info, 0, 7, sizeof(indices[0]), NULL);
-      if (kind == 0) {
+      if (!push_ranges) {
+         multi(draw_command, 0, NULL, 2, 7, 0);
+         indexed(draw_command, 0, NULL, 2, 7, 0, NULL);
+         multi(draw_command, N+2, &draws[0].info, 0, 7, sizeof(draws[0]));
+         indexed(draw_command, N+2, &indices[0].info, 0, 7, sizeof(indices[0]), NULL);
+      }
+      if (push_ranges) {
+         draw_push_scene(draw_command, layout);
+      } else if (kind == 0) {
          for (unsigned i = 0; i < N+2; i++)
             vkCmdDraw(draw_command, draws[i].info.vertexCount, 2, draws[i].info.firstVertex, 7);
       } else if (kind == 1) {
@@ -274,7 +296,7 @@ int main(int argc, char **argv)
          int32_t offset = -6;
          indexed(draw_command, N+2, (const void *)compact, 2, 7, sizeof(compact[0]), &offset);
       }
-      if (mode >= 4) {
+      if (use_secondary) {
          CHECK(vkEndCommandBuffer(secondary));
          vkCmdExecuteCommands(command, 1, &secondary);
       }
@@ -305,6 +327,30 @@ int main(int argc, char **argv)
       else if (memcmp(baseline, bytes, sizeof(baseline))) return 5;
       printf("PIXELS mode=%u checked=%u PASS\n", mode, W*H);
    }
+   if (push_ranges) {
+      /* Time completed frames, excluding compilation, recording and readback. */
+      CHECK(vkResetCommandBuffer(command, 0));
+      CHECK(vkBeginCommandBuffer(command, &begin));
+      vkCmdBeginRenderPass(command, &begin_pass, VK_SUBPASS_CONTENTS_INLINE);
+      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
+      draw_push_scene(command, layout);
+      vkCmdEndRenderPass(command);
+      CHECK(vkEndCommandBuffer(command));
+      VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+         .commandBufferCount = 1, .pCommandBuffers = &command};
+      double times[24];
+      for (unsigned trial = 0; trial < 28; trial++) {
+         uint64_t start = now();
+         CHECK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
+         CHECK(vkQueueWaitIdle(queue));
+         if (trial >= 4) times[trial-4] = (now()-start)/1e6;
+      }
+      qsort(times, 24, sizeof(*times), compare_double);
+      printf("PUSH_SUBMIT draws=%u median_ms=%.4f p95_ms=%.4f\n",
+             N-1, (times[11]+times[12])/2, times[22]);
+      goto cleanup;
+   }
    unsigned batch = multi_properties.maxMultiDrawCount < 4096 ? multi_properties.maxMultiDrawCount : 4096;
    VkMultiDrawInfoEXT *many = calloc(batch, sizeof(*many));
    if (!many) return 2;
@@ -331,6 +377,7 @@ int main(int argc, char **argv)
          mode ? "multi" : "ordinary", batch, (times[mode][11]+times[mode][12])/2, times[mode][22]);
    }
    free(many);
+cleanup:
    vkDestroyCommandPool(device, pool, NULL);
    vkDestroyPipeline(device, pipeline, NULL);
    for (unsigned i = 0; i < 2; i++) vkDestroyShaderModule(device, modules[i], NULL);

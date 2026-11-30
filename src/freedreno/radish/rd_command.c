@@ -4,6 +4,19 @@
 #include "vk_render_pass.h"
 
 static void
+rd_free_push_descriptor_banks(struct rd_command_buffer *command)
+{
+   struct rd_descriptor_set *set = command->push_descriptor_sets;
+   while (set) {
+      struct rd_descriptor_set *next = set->push_next;
+      vk_descriptor_set_layout_unref(command->vk.base.device, &set->layout->vk);
+      vk_object_free(command->vk.base.device, &command->vk.pool->alloc, set);
+      set = next;
+   }
+   command->push_descriptor_sets = NULL;
+}
+
+static void
 rd_command_reset(struct vk_command_buffer *base, VkCommandBufferResetFlags flags)
 {
    struct rd_command_buffer *command = container_of(base, struct rd_command_buffer, vk);
@@ -14,6 +27,7 @@ rd_command_reset(struct vk_command_buffer *base, VkCommandBufferResetFlags flags
       else if (recorded->type == RD_CMD_RENDER)
          rd_render_free(command, recorded->render);
    }
+   rd_free_push_descriptor_banks(command);
    vk_command_buffer_reset(base);
    command->pipeline = NULL;
    command->gfx_pipeline = NULL;
@@ -44,6 +58,7 @@ rd_command_destroy(struct vk_command_buffer *base)
          rd_render_free(command, recorded->render);
    }
    util_dynarray_fini(&command->commands);
+   rd_free_push_descriptor_banks(command);
    vk_command_buffer_finish(base);
    vk_free(&alloc, command);
 }
@@ -209,6 +224,13 @@ rd_CreatePipelineLayout(VkDevice handle, const VkPipelineLayoutCreateInfo *info,
    for (uint32_t i = 0; i < info->setLayoutCount; i++)
       if (!info->pSetLayouts[i])
          return VK_ERROR_FEATURE_NOT_PRESENT;
+   unsigned push_sets = 0;
+   for (uint32_t i = 0; i < info->setLayoutCount; i++) {
+      VK_FROM_HANDLE(rd_set_layout, set, info->pSetLayouts[i]);
+      push_sets += !!(set->vk.flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR);
+   }
+   if (push_sets > 1)
+      return VK_ERROR_FEATURE_NOT_PRESENT;
    struct rd_pipeline_layout *layout = vk_pipeline_layout_zalloc(&device->vk,
       sizeof(*layout), info);
    if (!layout)
@@ -231,6 +253,51 @@ rd_layout_compatibility(const struct vk_pipeline_layout *base,
       memcpy(hashes, layout->compatibility, sizeof(layout->compatibility));
    else
       rd_compute_layout_compatibility(base, hashes);
+}
+
+/* Be deliberately stricter than layout compatibility: a no-op must leave
+ * every compatibility prefix and GTK tag unchanged for future disturbances. */
+static bool
+rd_descriptor_bind_noop(const struct rd_bind_state *bound, uint32_t first,
+                        uint32_t count, const VkDescriptorSet *sets,
+                        uint32_t dynamic_count, const uint32_t *offsets,
+                        const uint8_t compatibility[RD_MAX_SETS][BLAKE3_OUT_LEN],
+                        bool gtk, const uint8_t family[BLAKE3_OUT_LEN])
+{
+   if (!count)
+      return dynamic_count == 0;
+   uint32_t last = first + count - 1, dynamic = 0;
+   for (uint32_t i = 0; i < RD_MAX_SETS; i++) {
+      if (!bound->sets[i] || (i >= first && i <= last))
+         continue;
+      uint32_t compare = i < first ? i : last;
+      if (memcmp(bound->set_compatibility[i][compare], compatibility[compare], BLAKE3_OUT_LEN) &&
+          !(gtk && bound->gtk_ycbcr_tagged[i] &&
+            !memcmp(bound->gtk_ycbcr_family[i], family, BLAKE3_OUT_LEN)))
+         return false;
+   }
+   for (uint32_t i = 0; i < count; i++) {
+      const struct rd_descriptor_set *set = rd_descriptor_set_from_handle(sets[i]);
+      uint32_t index = first + i;
+      if (!set || set != bound->sets[index] ||
+          memcmp(bound->set_compatibility[index], compatibility,
+                 RD_MAX_SETS * BLAKE3_OUT_LEN) ||
+          bound->gtk_ycbcr_tagged[index] != gtk ||
+          (gtk && memcmp(bound->gtk_ycbcr_family[index], family, BLAKE3_OUT_LEN)))
+         return false;
+      for (uint32_t j = 0; j < set->layout->binding_count; j++) {
+         const struct rd_binding *binding = &set->layout->bindings[j];
+         if (binding->type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC &&
+             binding->type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
+            continue;
+         for (uint32_t k = 0; k < binding->count; k++) {
+            if (dynamic >= dynamic_count ||
+                bound->dynamic_offsets[index][binding->slot + k] != offsets[dynamic++])
+               return false;
+         }
+      }
+   }
+   return dynamic == dynamic_count;
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -257,6 +324,9 @@ rd_CmdBindDescriptorSets(VkCommandBuffer handle, VkPipelineBindPoint bind_point,
    struct rd_bind_state *bound = &command->bind[bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS];
    uint8_t compatibility[RD_MAX_SETS][BLAKE3_OUT_LEN];
    rd_layout_compatibility(pipeline_layout, compatibility);
+   if (rd_descriptor_bind_noop(bound, first, count, sets, dynamic_count, offsets,
+                               compatibility, gtk_ycbcr_compat, driver_layout->gtk_ycbcr_family))
+      return;
    if (count) {
       /* Covers set replacements, layout disturbances and dynamic offsets. */
       if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS)
@@ -456,6 +526,28 @@ rd_CmdExecuteCommands(VkCommandBuffer handle, uint32_t count,
          if (!destination)
             return;
          *destination = *source;
+          if (source->type == RD_CMD_DISPATCH) {
+             for (unsigned set_index = 0; set_index < RD_MAX_SETS; set_index++) {
+                struct rd_descriptor_set *set = source->dispatch.sets[set_index];
+                if (!set || !(set->layout->vk.flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR))
+                   continue;
+                size_t size = sizeof(*set) + set->layout->descriptor_count * sizeof(struct rd_descriptor);
+                struct rd_descriptor_set *copy = vk_object_zalloc(primary->vk.base.device,
+                   &primary->vk.pool->alloc, size, VK_OBJECT_TYPE_DESCRIPTOR_SET);
+                if (!copy) {
+                   rd_set_error(&primary->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+                   return;
+                }
+                copy->layout = set->layout;
+                vk_descriptor_set_layout_ref(&copy->layout->vk);
+                copy->version = set->version;
+                memcpy(copy->descriptors, set->descriptors,
+                       set->layout->descriptor_count * sizeof(struct rd_descriptor));
+                copy->push_next = primary->push_descriptor_sets;
+                primary->push_descriptor_sets = copy;
+                destination->dispatch.sets[set_index] = copy;
+             }
+          }
          if (source->type == RD_CMD_UPDATE) {
             destination->transfer.data = vk_alloc(&primary->vk.pool->alloc,
                source->transfer.size, 8, VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);

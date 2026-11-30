@@ -108,6 +108,7 @@ values; a running compositor can also be switched to bypass with a marker file
 | `RADISH_GMEM_DISABLE_FILE` | unset | override the bypass marker-file path |
 | `RADISH_GFX_CACHE` | `1` | `0`: `cache = VK_NULL_HANDLE` in [`rd_CreateGraphicsPipelines`](src/freedreno/radish/rd_graphics.c); `rd_pipeline_cache_restore` / `rd_pipeline_cache_store` |
 | `RADISH_GFX_CACHE_DEBUG` | `0` | `RADISH_GFX_CACHE stage=… enabled=… hit=…`: [`rd_gfx_compile`](src/freedreno/radish/rd_graphics.c) |
+| `RADISH_GFX_PUSH_RANGES` | `1` | upload only the push-constant range declared for each vertex or fragment stage; `0` restores full uploads for comparison |
 | `RADISH_QUERY_FREE_RENDER` | `1` | allow the query-free render fast path |
 | `RADISH_RENDER_BATCH` | `0` | `1`: combine consecutive query-free color-only renders into one GPU submit when async sync is enabled |
 | `RADISH_RENDER_BATCH_DEBUG` | `0` | log batched render groups |

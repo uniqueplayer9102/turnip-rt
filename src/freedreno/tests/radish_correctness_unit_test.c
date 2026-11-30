@@ -10,6 +10,7 @@
 #include <vulkan/vulkan_core.h>
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define BLAKE3_OUT_LEN 32
 #define MIN2(a, b) ((a) < (b) ? (a) : (b))
 #define MAX2(a, b) ((a) > (b) ? (a) : (b))
 #define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
@@ -304,6 +305,7 @@ struct rd_image_view {
 };
 struct rd_sampler { struct vk_sampler_state state; };
 struct rd_descriptor {
+   VkImageLayout image_layout;
    VkDescriptorType type;
    struct rd_buffer *buffer;
    VkDeviceSize offset, range;
@@ -549,6 +551,9 @@ struct rd_command_buffer {
    uint64_t gfx_descriptor_bind_generation;
    struct rd_draw_descriptor_cache draw_descriptor_cache;
    struct rd_bind_state {
+      uint8_t set_compatibility[RD_MAX_SETS][RD_MAX_SETS][BLAKE3_OUT_LEN];
+      uint8_t gtk_ycbcr_family[RD_MAX_SETS][BLAKE3_OUT_LEN];
+      bool gtk_ycbcr_tagged[RD_MAX_SETS];
       struct rd_descriptor_set *sets[RD_MAX_SETS];
       uint32_t dynamic_offsets[RD_MAX_SETS][RD_MAX_BINDINGS];
    } bind[2];
@@ -699,16 +704,21 @@ static struct rd_query_command *rd_record_query(struct rd_command_buffer *cmd, e
    abort(); /* In-render timestamps must travel with their draws. */
 }
 static unsigned sequence;
+static bool timestamp_none;
 static VkResult rd_execute_render_pass(struct rd_device *dev, const struct rd_render *part,
                                        struct rd_submit_window *window)
 {
    (void)dev;
    assert(!window && !part->has_timestamp && part->view_mask == 5);
    assert(util_dynarray_num_elements(&part->draws, struct rd_draw) == 1);
+   if (timestamp_none) {
+      assert(part->color[0].load == VK_ATTACHMENT_LOAD_OP_NONE_KHR);
+      assert(part->color[0].store == VK_ATTACHMENT_STORE_OP_NONE_KHR);
+   }
    if (sequence == 0) {
-      assert(part->color[0].store == VK_ATTACHMENT_STORE_OP_STORE && !part->color[0].resolve);
+      assert((timestamp_none || part->color[0].store == VK_ATTACHMENT_STORE_OP_STORE) && !part->color[0].resolve);
    } else {
-      assert(sequence == 2 && part->color[0].load == VK_ATTACHMENT_LOAD_OP_LOAD && part->color[0].resolve);
+      assert(sequence == 2 && (timestamp_none || part->color[0].load == VK_ATTACHMENT_LOAD_OP_LOAD) && part->color[0].resolve);
       assert(part->queries.size == sizeof(struct rd_render_query));
       assert(((struct rd_render_query *)part->queries.data)->draw_index == 0);
    }
@@ -739,6 +749,12 @@ static void test_render_timestamps(void)
    assert(rd_render_query(&cmd, &occ, 0, false));
    render.draws.size = sizeof(draws);
    assert(rd_execute_render(NULL, &render, NULL) == VK_SUCCESS && sequence == 3);
+   sequence = 0;
+   timestamp_none = true;
+   render.color[0].load = VK_ATTACHMENT_LOAD_OP_NONE_KHR;
+   render.color[0].store = VK_ATTACHMENT_STORE_OP_NONE_KHR;
+   assert(rd_execute_render(NULL, &render, NULL) == VK_SUCCESS && sequence == 3);
+   timestamp_none = false;
    free(render.queries.data);
 }
 #undef rd_set_error
@@ -1312,7 +1328,7 @@ static void test_ycbcr_sampler_slots(void)
    assert(rd_pipeline_resource(&pipeline, 0, 2, 1) == three);
 }
 
-enum a4xx_state_block { SB4_FS_TEX = 4, SB4_CS_TEX = 5 };
+enum a4xx_state_block { SB4_VS_SHADER = 0, SB4_FS_SHADER = 1, SB4_FS_TEX = 4, SB4_CS_TEX = 5 };
 enum a4xx_state_type { ST4_CONSTANTS = 1 };
 
 /* Packet fields for the host test; the driver uses generated A5xx headers. */
@@ -1367,6 +1383,43 @@ static void OUT_RELOC(struct fd_ringbuffer *ring, struct fd_bo *bo, uint32_t off
    uint64_t address = (fd_bo_get_iova(bo) + offset) | orval;
    OUT_RING(ring, (uint32_t)address);
    OUT_RING(ring, address >> 32);
+}
+
+#define RD_GFX_PUSH_DWORDS (RD_MAX_PUSH_CONSTANTS_SIZE / 4)
+struct rd_gfx_shader { uint32_t push_first, push_end; };
+#define align(v, a) (((v) + (a) - 1) & ~((a) - 1))
+#include "gfx_push_under_test.h"
+#undef align
+
+static void test_gfx_push_packets(void)
+{
+   uint32_t words[RD_GFX_PUSH_DWORDS + 4], push[RD_GFX_PUSH_DWORDS];
+   for (unsigned i = 0; i < ARRAY_SIZE(push); i++)
+      push[i] = 0xf0000000 + i;
+   struct fd_ringbuffer ring = {.cur = words, .end = words + ARRAY_SIZE(words)};
+   struct rd_gfx_shader shader;
+   struct vk_pipeline_layout layout = {.push_range_count = 2, .push_ranges = {
+      {VK_SHADER_STAGE_VERTEX_BIT, 20, 16}, {VK_SHADER_STAGE_FRAGMENT_BIT, 252, 4},
+   }};
+   rd_gfx_push_range(&shader, &layout, VK_SHADER_STAGE_VERTEX_BIT, true);
+   rd_gfx_emit_push(&ring, SB4_VS_SHADER, &shader, 64, push);
+   assert(ring.cur == words + 12 && words[1] == (2u << 22 | 1u));
+   assert(!memcmp(words + 4, push + 4, 8 * sizeof(*push)));
+   rd_gfx_push_range(&shader, &layout, VK_SHADER_STAGE_FRAGMENT_BIT, true);
+   ring.cur = words;
+   rd_gfx_emit_push(&ring, SB4_FS_SHADER, &shader, 60, push);
+   assert(ring.cur == words); /* range outside the compiled constant file */
+   rd_gfx_emit_push(&ring, SB4_FS_SHADER, &shader, 64, push);
+   assert(ring.cur == words + 8 && words[1] == (1u << 22 | SB4_FS_SHADER << 18 | 15u));
+   assert(!memcmp(words + 4, push + 60, 4 * sizeof(*push)));
+   layout.push_range_count = 1; /* vertex only */
+   rd_gfx_push_range(&shader, &layout, VK_SHADER_STAGE_FRAGMENT_BIT, true);
+   ring.cur = words;
+   rd_gfx_emit_push(&ring, SB4_FS_SHADER, &shader, 64, push);
+   assert(ring.cur == words);
+   rd_gfx_push_range(&shader, &layout, VK_SHADER_STAGE_FRAGMENT_BIT, false);
+   rd_gfx_emit_push(&ring, SB4_FS_SHADER, &shader, 64, push);
+   assert(ring.cur == words + 68 && !memcmp(words + 4, push, sizeof(push)));
 }
 
 static bool rd_make_resource(const struct rd_descriptor *desc, struct rd_resource *resource,
@@ -1958,8 +2011,79 @@ static void test_trace(void)
    fclose(trace.file); free(trace.records.data); free(bo.map);
 }
 
+#define rd_descriptor_set_from_handle(h) RD_TEST_FROM_HANDLE(rd_descriptor_set, h)
+#include "descriptor_bind_noop_under_test.h"
+#include "local_read_pattern_under_test.h"
+#include "push_immutable_under_test.h"
+
+static void test_descriptor_bind_noop(void)
+{
+   struct rd_set_layout layout = { .binding_count = 1, .descriptor_count = 1,
+      .bindings = {{ .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, .count = 1 }} };
+   struct rd_descriptor_set set = { .layout = &layout }, replacement = { .layout = &layout };
+   VkDescriptorSet handle = RD_TEST_HANDLE(VkDescriptorSet, &set);
+   uint8_t compatibility[RD_MAX_SETS][BLAKE3_OUT_LEN] = {{0}}, family[BLAKE3_OUT_LEN] = {0};
+   uint32_t offset = 16;
+   struct rd_bind_state bound = { .sets = {&set}, .dynamic_offsets = {{16}} };
+   assert(rd_descriptor_bind_noop(&bound, 0, 1, &handle, 1, &offset, compatibility, false, family));
+   offset++;
+   assert(!rd_descriptor_bind_noop(&bound, 0, 1, &handle, 1, &offset, compatibility, false, family));
+   offset--;
+   handle = RD_TEST_HANDLE(VkDescriptorSet, &replacement);
+   assert(!rd_descriptor_bind_noop(&bound, 0, 1, &handle, 1, &offset, compatibility, false, family));
+   handle = RD_TEST_HANDLE(VkDescriptorSet, &set);
+   bound.sets[1] = &replacement;
+   bound.set_compatibility[1][0][0] = 1;
+   assert(!rd_descriptor_bind_noop(&bound, 0, 1, &handle, 1, &offset, compatibility, false, family));
+   bound.sets[1] = NULL;
+   compatibility[0][0] = 1;
+   assert(!rd_descriptor_bind_noop(&bound, 0, 1, &handle, 1, &offset, compatibility, false, family));
+   compatibility[0][0] = 0;
+   assert(!rd_descriptor_bind_noop(&bound, 0, 1, &handle, 0, NULL, compatibility, false, family));
+   assert(rd_descriptor_bind_noop(&bound, 0, 0, NULL, 0, NULL, compatibility, false, family));
+}
+
+static void test_push_layout_and_immutable(void)
+{
+   VkDescriptorSetLayoutBinding binding = { .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      .descriptorCount = 32, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT };
+   VkDescriptorSetLayoutCreateInfo info = { .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
+      .bindingCount = 1, .pBindings = &binding };
+   uint32_t bindings, descriptors;
+   assert(rd_descriptor_layout_supported(&info, &bindings, &descriptors) && descriptors == 32);
+   binding.descriptorCount++;
+   assert(!rd_descriptor_layout_supported(&info, &bindings, &descriptors));
+   binding.descriptorCount = 1;
+   binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+   assert(!rd_descriptor_layout_supported(&info, &bindings, &descriptors));
+   binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+   assert(!rd_descriptor_layout_supported(&info, &bindings, &descriptors));
+   struct vk_sampler_state sampler = { .words = {11, 22, 33, 44} };
+   struct rd_set_layout layout = { .binding_count = 1, .descriptor_count = 1, .immutable_count = 1,
+      .immutable_sampler_states = &sampler,
+      .bindings = {{ .type = VK_DESCRIPTOR_TYPE_SAMPLER, .count = 1, .immutable_offset = 0 }} };
+   struct rd_descriptor_set set = { .layout = &layout };
+   rd_push_immutable_samplers(&set, 0, 0, 1);
+   assert(set.descriptors[0].has_sampler && set.descriptors[0].sampler[2] == 33);
+}
+
+static void test_local_read_pattern(void)
+{
+   assert(rd_local_read_pattern_valid(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, 0));
+   assert(rd_local_read_pattern_valid(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+      VK_IMAGE_LAYOUT_GENERAL, 0, 0));
+   assert(!rd_local_read_pattern_valid(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+      VK_IMAGE_LAYOUT_GENERAL, 0, 0));
+   assert(!rd_local_read_pattern_valid(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      VK_IMAGE_LAYOUT_GENERAL, 0, 0));
+   assert(!rd_local_read_pattern_valid(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+      VK_IMAGE_LAYOUT_GENERAL, 1, 0));
+}
+
 int main(void)
 {
+   test_descriptor_bind_noop(); test_push_layout_and_immutable(); test_local_read_pattern();
    test_growth(); test_restart(); test_vertex_bounds(); test_texture_pitch(); test_image_pitch();
    test_ring_backings(); test_copy_side();
    test_render_query_before_work(); test_drain_index(); test_submit_diag_commands();
@@ -1968,7 +2092,7 @@ int main(void)
    test_ycbcr_sampler_slots(); test_ycbcr_texture_packets(); test_gmem_input_packet(); test_gmem_subpasses();
    test_clear_ds_recording();
    test_render_bounds(); test_meta_regions(); test_render_timestamps();
-   test_query_range(); test_vertex_input(); test_push_constants();
+   test_query_range(); test_vertex_input(); test_push_constants(); test_gfx_push_packets();
    test_fence_export(); test_sync_policy(); test_compute_tail_batch(); test_sync_waits();
    test_dispatch_preflight(); test_draw_descriptor_cache_enabled();
    test_draw_descriptor_cache(); test_draw_descriptor_set_generations();

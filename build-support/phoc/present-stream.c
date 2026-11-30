@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
 #include "presentation-time-client-protocol.h"
@@ -25,6 +26,20 @@ static int submitted, presented, feedback_pending, first;
 static uint64_t last_ns, refresh_ns;
 static uint64_t intervals[FRAMES];
 static int interval_count, missed;
+static clockid_t presentation_clock;
+static int have_clock, latency_count;
+static uint64_t commit_ns[FRAMES], latencies[FRAMES];
+
+static void
+clock_id(void *data, struct wp_presentation *wp, uint32_t id)
+{
+   (void)data;
+   (void)wp;
+   presentation_clock = (clockid_t)id;
+   have_clock = 1;
+}
+
+static const struct wp_presentation_listener clock_listener = { .clock_id = clock_id };
 
 static void
 xdg_ping(void *data, struct xdg_wm_base *base, uint32_t serial)
@@ -83,11 +98,13 @@ feedback_presented(void *data, struct wp_presentation_feedback *feedback,
                    uint32_t refresh, uint32_t seq_hi, uint32_t seq_lo,
                    uint32_t flags)
 {
-   (void)data;
+   const uint64_t commit = *(const uint64_t *)data;
    (void)seq_hi;
    (void)seq_lo;
    (void)flags;
    uint64_t now = ((uint64_t)sec_hi << 32 | sec_lo) * 1000000000ull + nsec;
+   if (commit && now >= commit)
+      latencies[latency_count++] = now - commit;
    refresh_ns = refresh;
    if (last_ns && interval_count < FRAMES) {
       uint64_t delta = now - last_ns;
@@ -121,9 +138,10 @@ global(void *data, struct wl_registry *registry, uint32_t name,
       compositor = wl_registry_bind(registry, name, &wl_compositor_interface, 2);
    else if (!strcmp(interface, wl_shm_interface.name))
       shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
-   else if (!strcmp(interface, wp_presentation_interface.name))
+   else if (!strcmp(interface, wp_presentation_interface.name)) {
       presentation = wl_registry_bind(registry, name, &wp_presentation_interface, 1);
-   else if (!strcmp(interface, xdg_wm_base_interface.name))
+      wp_presentation_add_listener(presentation, &clock_listener, NULL);
+   } else if (!strcmp(interface, xdg_wm_base_interface.name))
       wm = wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
 }
 
@@ -201,8 +219,11 @@ main(void)
          .discarded = feedback_discarded,
       };
       struct wp_presentation_feedback *feedback = wp_presentation_feedback(presentation, surface);
-      wp_presentation_feedback_add_listener(feedback, &feedback_listener, NULL);
+      wp_presentation_feedback_add_listener(feedback, &feedback_listener, &commit_ns[submitted]);
       feedback_pending++;
+      struct timespec ts;
+      if (have_clock && clock_gettime(presentation_clock, &ts) == 0)
+         commit_ns[submitted] = (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
       wl_surface_commit(surface);
       submitted++;
    }
@@ -224,6 +245,12 @@ main(void)
    printf("mean_ns=%" PRIu64 " p50_ns=%" PRIu64 " p95_ns=%" PRIu64
           " max_ns=%" PRIu64 " missed=%d\n",
           sum / interval_count, intervals[interval_count / 2],
-          intervals[(interval_count * 95) / 100], intervals[interval_count - 1], missed);
+           intervals[(interval_count * 95) / 100], intervals[interval_count - 1], missed);
+   if (latency_count) {
+      qsort(latencies, latency_count, sizeof(latencies[0]), cmp_u64);
+      printf("commit_to_present samples=%d p50_ns=%" PRIu64 " p95_ns=%" PRIu64 " max_ns=%" PRIu64 "\n",
+             latency_count, latencies[latency_count / 2], latencies[latency_count * 95 / 100],
+             latencies[latency_count - 1]);
+   }
    return 0;
 }

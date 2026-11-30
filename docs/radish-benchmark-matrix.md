@@ -13,6 +13,7 @@ process for each row; restart the compositor too when changing its driver option
 | Wave size | Compare `RADISH_WAVESIZE` unset, `double`, and `any`. |
 | Workgroups per chunk | Sweep `RADISH_SHARED_GROUPS` (default `1`, eligible barrier kernels), `RADISH_GROUPS` (default `0`, plain kernels), and `RADISH_BARRIER_GROUPS` (default `0`, barrier kernels) one at a time. The barrier override takes precedence over the shared setting. |
 | Draw snapshots | Compare `RADISH_DRAW_DESCRIPTOR_CACHE=0/1` with `RADISH_DESCRIPTOR_ARENA=1` on a graphics workload. |
+| Graphics push constants | Compare `RADISH_GFX_PUSH_RANGES=0/1` using the pixel and submit-time probe below. |
 | Tile-local FP16 input | After the pixel test below passes, compare `RADISH_GMEM_FP16_SUBPASS=0/1` with `RADISH_RENDER_BATCH=1` in an isolated Phoc session, then on the real panel. |
 
 **FP16 correctness on the A506:** with the staged Radish ICD selected in
@@ -27,6 +28,22 @@ installed. The probe compares sysmem and GMEM pixels across partial updates,
 verifies that the FP16 attachment can skip stores when allowed, and checks
 that a nonlocal dependency stays on the regular path. Do not enable the
 prototype in the login session if a test fails or the kernel reports a GPU fault.
+
+**Graphics push constants on the A506:** select the staged ICD with
+`VK_DRIVER_FILES`, then run from the repository root:
+
+```sh
+python3 src/freedreno/tests/radish_multi_draw_probe.py --include include --push-ranges
+```
+
+This runs both settings in fresh processes. Check that `DEVICE` names Radish.
+Each run checks all 16,384 pixels of a grid recorded first in a primary and then
+in a secondary command buffer. Vertex and fragment push values change between
+draws at byte offsets 252 and 20, respectively. `PUSH_SUBMIT` times 127 ordinary
+draws per frame from queue submit through completion, excluding recording and
+readback (4 warmups, 24 timed frames). Repeat with `RADISH_GMEM=0` to isolate
+the direct path. To compare actual presentation with GLES2, use the
+[same-scene Phoc procedure](../build-support/phoc/README.md#comparing-radish-with-gles2).
 
 **Record:** wall-clock time to completion, latency to the first usable result
 from the same start point, Vulkan and low-level submit counts, compute chunk

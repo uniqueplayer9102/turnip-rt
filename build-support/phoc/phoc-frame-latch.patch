@@ -1,0 +1,152 @@
+--- a/src/output.c
++++ b/src/output.c
+@@ -55,6 +55,7 @@
+   GSList *frame_callbacks; /* (element-type: PhocOutputFrameCallbackInfo) */
+   gint    frame_callback_next_id;
+   gint64  last_frame_us;
++  guint   latch_ms, latch_timer;
+ 
+   PhocOutputCutouts  *cutouts;
+   struct wlr_texture *cutouts_texture;
+@@ -287,6 +288,10 @@
+   PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
+ 
+   priv->frame_callback_next_id = 1;
++  const char *latch = g_getenv ("PHOC_FRAME_LATCH_MS");
++  guint64 delay;
++  if (latch && g_ascii_string_to_unsigned (latch, 10, 0, 8, &delay, NULL))
++    priv->latch_ms = delay;
+   priv->last_frame_us = g_get_monotonic_time ();
+   priv->shield = phoc_output_shield_new (self);
+ 
+@@ -345,6 +350,8 @@
+   PhocOutput *self = wl_container_of (listener, self, output_destroy);
+   PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
+ 
++  g_clear_handle_id (&priv->latch_timer, g_source_remove);
++
+   if (self->fullscreen_view)
+     phoc_view_set_fullscreen (self->fullscreen_view, false, NULL);
+ 
+@@ -393,6 +400,11 @@
+ }
+ 
+ 
++typedef struct {
++  struct timespec when;
++  gboolean sent;
++} FrameDone;
++
+ static void
+ surface_send_frame_done_iterator (PhocOutput         *output,
+                                   struct wlr_surface *wlr_surface,
+@@ -400,9 +412,12 @@
+                                   float               scale,
+                                   void               *data)
+ {
+-  struct timespec *when = data;
++  FrameDone *done = data;
+ 
+-  wlr_surface_send_frame_done (wlr_surface, when);
++  if (!wl_list_empty (&wlr_surface->current.frame_callback_list)) {
++    done->sent = TRUE;
++    wlr_surface_send_frame_done (wlr_surface, &done->when);
++  }
+ }
+ 
+ 
+@@ -639,11 +654,39 @@
+ 
+ 
+ static void
++finish_output_frame (PhocOutput *self, gboolean send_done)
++{
++  PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
++
++  phoc_output_draw (self);
++  if (send_done) {
++    FrameDone done = {0};
++    clock_gettime (CLOCK_MONOTONIC, &done.when);
++    phoc_output_for_each_surface (self, surface_send_frame_done_iterator, &done, true);
++  }
++
++  if (priv->frame_callbacks || priv->debug_damage)
++    wlr_output_schedule_frame (self->wlr_output);
++}
++
++static void
++latch_output_frame (gpointer data)
++{
++  PhocOutput *self = PHOC_OUTPUT (data);
++  PhocOutputPrivate *priv = phoc_output_get_instance_private (self);
++
++  priv->latch_timer = 0;
++  if (self->wlr_output->enabled && !self->wlr_output->frame_pending)
++    finish_output_frame (self, FALSE);
++}
++
++static void
+ phoc_output_handle_frame (struct wl_listener *listener, void *data)
+ {
+   PhocOutputPrivate *priv = wl_container_of (listener, priv, frame);
+   PhocOutput *self = PHOC_OUTPUT_SELF (priv);
+-  struct timespec now;
++  if (priv->latch_timer)
++    return; /* Damage during the latch window belongs to the same repaint. */
+ 
+   /* Process all registered frame callbacks */
+   GSList *l = priv->frame_callbacks;
+@@ -669,20 +712,21 @@
+ 
+   build_debug_damage_tracking (self);
+ 
+-  /* Repaint the output */
+-  phoc_output_draw (self);
+-
+-  /* Send frame done events to all visible surfaces */
+-  clock_gettime (CLOCK_MONOTONIC, &now);
+-  phoc_output_for_each_surface (self, surface_send_frame_done_iterator, &now, true);
+-
+-  /* Want frame clock ticking as long as we have frame callbacks */
+-  if (priv->frame_callbacks)
+-    wlr_output_schedule_frame (self->wlr_output);
+-
+-  /* Need to redraw until all debug damage faded out */
+-  if (priv->debug_damage)
+-    wlr_output_schedule_frame (self->wlr_output);
++  /* Give callback-paced clients one dispatch turn before sampling the scene.
++   * Cap the window at a quarter refresh period; never postpone it on damage. */
++  guint delay = priv->latch_ms;
++  if (self->wlr_output->refresh > 0)
++    delay = MIN (delay, 250000u / (guint)self->wlr_output->refresh);
++  if (delay) {
++    FrameDone done = {0};
++    clock_gettime (CLOCK_MONOTONIC, &done.when);
++    phoc_output_for_each_surface (self, surface_send_frame_done_iterator, &done, true);
++    if (done.sent) {
++      priv->latch_timer = g_timeout_add_once (delay, latch_output_frame, self);
++      return;
++    }
++  }
++  finish_output_frame (self, !delay);
+ }
+ 
+ 
+@@ -741,6 +785,9 @@
+     update_output_manager_config (desktop);
+   }
+ 
++  if (event->state->committed & (WLR_OUTPUT_STATE_ENABLED | WLR_OUTPUT_STATE_MODE))
++    g_clear_handle_id (&priv->latch_timer, g_source_remove);
++
+   if (event->state->committed & WLR_OUTPUT_STATE_ENABLED && self->wlr_output->enabled) {
+     priv->gamma_lut_changed = TRUE;
+     wlr_output_schedule_frame (self->wlr_output);
+@@ -1120,6 +1167,7 @@
+   PhocDesktop *desktop = phoc_server_get_desktop (phoc_server_get_default ());
+ 
+   self->wlr_output->data = NULL;
++  g_clear_handle_id (&priv->latch_timer, g_source_remove);
+   self->wlr_output = NULL;
+ 
+   wl_list_remove (&self->link);

@@ -2,6 +2,7 @@
 #include "util/log.h"
 #include "util/u_atomic.h"
 #include "vk_descriptor_update_template.h"
+#include "vk_common_entrypoints.h"
 #include "vk_format.h"
 
 static bool
@@ -31,13 +32,19 @@ rd_descriptor_layout_supported(const VkDescriptorSetLayoutCreateInfo *info,
 {
    *binding_count = 0;
    *descriptor_count = 0;
-   if (info->flags || (info->bindingCount && !info->pBindings))
+   if ((info->flags & ~VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR) ||
+       (info->bindingCount && !info->pBindings))
       return false;
    uint32_t active_bindings[RD_MAX_BINDINGS];
    for (uint32_t i = 0; i < info->bindingCount; i++) {
       const VkDescriptorSetLayoutBinding *binding = &info->pBindings[i];
       if (!binding->descriptorCount)
          continue;
+      if ((info->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR) &&
+          (binding->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+           binding->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC ||
+           binding->descriptorCount > 32 - *descriptor_count))
+         return false;
       if (!rd_descriptor_type_supported(binding->descriptorType) ||
           binding->descriptorCount > RD_MAX_BINDINGS - *descriptor_count)
          return false;
@@ -175,6 +182,9 @@ rd_CreateDescriptorSetLayout(VkDevice handle,
    }
    struct mesa_blake3 hash;
    _mesa_blake3_init(&hash);
+   /* Keep ordinary layout hashes unchanged, including existing caches. */
+   if (info->flags)
+      _mesa_blake3_update(&hash, &info->flags, sizeof(info->flags));
    _mesa_blake3_update(&hash, &layout->binding_count, sizeof(layout->binding_count));
    _mesa_blake3_update(&hash, layout->bindings,
                        layout->binding_count * sizeof(struct rd_binding));
@@ -310,6 +320,8 @@ rd_AllocateDescriptorSets(VkDevice handle, const VkDescriptorSetAllocateInfo *in
    uint64_t descriptors = 0;
    for (uint32_t i = 0; i < info->descriptorSetCount; i++) {
       VK_FROM_HANDLE(rd_set_layout, layout, info->pSetLayouts[i]);
+      if (layout->vk.flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR)
+         return VK_ERROR_FEATURE_NOT_PRESENT;
       descriptors += layout->pool_descriptor_count;
    }
    if (info->descriptorSetCount > pool->max_sets - pool->used_sets ||
@@ -434,6 +446,7 @@ rd_write_descriptor(struct rd_descriptor_set *set, uint32_t slot,
    default: {
       VkDescriptorImageInfo info;
       memcpy(&info, data, sizeof(info));
+      descriptor.image_layout = info.imageLayout;
       if (type != VK_DESCRIPTOR_TYPE_SAMPLER)
          descriptor.image_view = rd_image_view_from_handle(info.imageView);
       if (type == VK_DESCRIPTOR_TYPE_SAMPLER ||
@@ -596,6 +609,135 @@ rd_UpdateDescriptorSetWithTemplate(UNUSED VkDevice handle, VkDescriptorSet set_h
    }
    if (written)
       set->version.generation++;
+}
+
+/* Copy-on-write banks also snapshot compute descriptors: dispatch records and
+ * executed secondaries retain pointers, so published banks must never mutate.
+ * The command buffer owns all versions until reset/destroy. */
+VKAPI_ATTR VkResult VKAPI_CALL
+rd_CreateDescriptorUpdateTemplate(VkDevice handle, const VkDescriptorUpdateTemplateCreateInfo *info,
+                                  const VkAllocationCallbacks *allocator, VkDescriptorUpdateTemplate *out)
+{
+   if (info->templateType == VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_PUSH_DESCRIPTORS_KHR) {
+      VK_FROM_HANDLE(vk_pipeline_layout, layout, info->pipelineLayout);
+      if (!layout || info->set >= layout->set_count || info->set >= RD_MAX_SETS ||
+          !(layout->set_layouts[info->set]->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR))
+         return VK_ERROR_FEATURE_NOT_PRESENT;
+   }
+   VkResult result = vk_common_CreateDescriptorUpdateTemplate(handle, info, allocator, out);
+   if (result == VK_SUCCESS && info->templateType == VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_PUSH_DESCRIPTORS_KHR) {
+      /* The common helper currently only stores set for ordinary templates. */
+      VK_FROM_HANDLE(vk_descriptor_update_template, update, *out);
+      update->set = info->set;
+   }
+   return result;
+}
+
+static struct rd_descriptor_set *
+rd_push_descriptor_bank(struct rd_command_buffer *command, VkPipelineBindPoint point,
+                        VkPipelineLayout layout_handle, uint32_t index)
+{
+   VK_FROM_HANDLE(vk_pipeline_layout, layout, layout_handle);
+   if ((point != VK_PIPELINE_BIND_POINT_GRAPHICS && point != VK_PIPELINE_BIND_POINT_COMPUTE) ||
+       !layout || index >= layout->set_count || index >= RD_MAX_SETS ||
+       !(layout->set_layouts[index]->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return NULL;
+   }
+   struct rd_set_layout *set_layout = container_of(layout->set_layouts[index], struct rd_set_layout, vk);
+   struct rd_device *device = container_of(command->vk.base.device, struct rd_device, vk);
+   struct rd_descriptor_set *set = vk_object_zalloc(&device->vk, &command->vk.pool->alloc,
+      sizeof(*set) + set_layout->descriptor_count * sizeof(struct rd_descriptor), VK_OBJECT_TYPE_DESCRIPTOR_SET);
+   if (!set) {
+      rd_set_error(&command->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+      return NULL;
+   }
+   set->layout = set_layout;
+   vk_descriptor_set_layout_ref(&set_layout->vk);
+   rd_descriptor_set_init_version(device, set);
+   const struct rd_bind_state *bound = &command->bind[point == VK_PIPELINE_BIND_POINT_GRAPHICS];
+   const struct rd_descriptor_set *old = bound->sets[index];
+   uint8_t compatibility[RD_MAX_SETS][BLAKE3_OUT_LEN];
+   rd_layout_compatibility(layout, compatibility);
+   if (old && (old->layout->vk.flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR) &&
+       !memcmp(old->layout->vk.blake3, set_layout->vk.blake3, BLAKE3_OUT_LEN) &&
+       !memcmp(bound->set_compatibility[index][index], compatibility[index], BLAKE3_OUT_LEN))
+      memcpy(set->descriptors, old->descriptors, set_layout->descriptor_count * sizeof(struct rd_descriptor));
+   else {
+      for (uint32_t i = 0; i < set_layout->binding_count; i++) {
+         const struct rd_binding *binding = &set_layout->bindings[i];
+         for (uint32_t j = 0; j < binding->count; j++)
+            set->descriptors[binding->slot + j].type = binding->type;
+      }
+   }
+   set->push_next = command->push_descriptor_sets;
+   command->push_descriptor_sets = set;
+   VkDescriptorSet handle = rd_descriptor_set_to_handle(set);
+   rd_CmdBindDescriptorSets(rd_command_buffer_to_handle(command), point, layout_handle,
+                            index, 1, &handle, 0, NULL);
+   return set;
+}
+
+static void
+rd_push_immutable_samplers(struct rd_descriptor_set *set, uint32_t binding_number,
+                           uint32_t array_element, uint32_t count)
+{
+   const struct rd_binding *binding = rd_find_binding(set->layout, binding_number);
+   if (!binding || binding->type != VK_DESCRIPTOR_TYPE_SAMPLER ||
+       array_element > set->layout->descriptor_count - binding->slot ||
+       !rd_descriptor_span_valid(set->layout, binding->slot + array_element, binding->type, count))
+      return;
+   for (uint32_t i = 0; i < count; i++) {
+      uint32_t slot = binding->slot + array_element + i;
+      const struct vk_sampler_state *sampler = rd_immutable_sampler(set->layout, slot);
+      if (sampler) {
+         set->descriptors[slot].has_sampler = true;
+         rd_sampler_descriptor(sampler, set->descriptors[slot].sampler);
+      }
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+rd_CmdPushDescriptorSetKHR(VkCommandBuffer handle, VkPipelineBindPoint point,
+                           VkPipelineLayout layout, uint32_t index,
+                           uint32_t write_count, const VkWriteDescriptorSet *writes)
+{
+   VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!write_count || !writes) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
+   struct rd_descriptor_set *set = rd_push_descriptor_bank(command, point, layout, index);
+   if (!set)
+      return;
+   for (uint32_t i = 0; i < write_count; i++) {
+      VkWriteDescriptorSet write = writes[i];
+      write.dstSet = rd_descriptor_set_to_handle(set);
+      rd_UpdateDescriptorSets(vk_device_to_handle(command->vk.base.device), 1, &write, 0, NULL);
+      rd_push_immutable_samplers(set, write.dstBinding, write.dstArrayElement, write.descriptorCount);
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+rd_CmdPushDescriptorSetWithTemplateKHR(VkCommandBuffer handle, VkDescriptorUpdateTemplate template_handle,
+                                       VkPipelineLayout layout, uint32_t index, const void *data)
+{
+   VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   VK_FROM_HANDLE(vk_descriptor_update_template, update, template_handle);
+   if (!update || !data || update->type != VK_DESCRIPTOR_UPDATE_TEMPLATE_TYPE_PUSH_DESCRIPTORS_KHR ||
+       update->set != index) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
+   struct rd_descriptor_set *set = rd_push_descriptor_bank(command, update->bind_point, layout, index);
+   if (!set)
+      return;
+   rd_UpdateDescriptorSetWithTemplate(vk_device_to_handle(command->vk.base.device),
+      rd_descriptor_set_to_handle(set), template_handle, data);
+   for (uint32_t i = 0; i < update->entry_count; i++) {
+      const struct vk_descriptor_template_entry *entry = &update->entries[i];
+      rd_push_immutable_samplers(set, entry->binding, entry->array_element, entry->array_count);
+   }
 }
 
 bool

@@ -191,6 +191,7 @@ struct rd_pipeline_layout {
    uint8_t gtk_ycbcr_family[BLAKE3_OUT_LEN];
 };
 struct rd_descriptor {
+   VkImageLayout image_layout;
    VkDescriptorType type;
    struct rd_buffer *buffer;
    VkDeviceSize offset, range;
@@ -211,6 +212,8 @@ struct rd_descriptor_set_version {
 };
 struct rd_descriptor_set {
    struct vk_object_base base;
+   /* Command-owned, immutable after a push command publishes this bank. */
+   struct rd_descriptor_set *push_next;
    struct list_head link;
    struct rd_descriptor_pool *pool;
    struct rd_set_layout *layout;
@@ -221,6 +224,7 @@ struct rd_pipeline;
 struct rd_gfx_shader {
    struct ir3_shader_variant *v;
    struct fd_bo *bo;
+   uint32_t push_first, push_end; /* dwords, rounded to CP_LOAD_STATE4 units */
    /* per-stage resource slots (only the resource fields are used) */
    struct rd_pipeline *res;
 };
@@ -233,6 +237,7 @@ struct rd_gfx_pipeline {
 };
 struct rd_pipeline {
    struct vk_object_base base;
+   bool local_read_input_invalid;
    struct rd_gfx_pipeline *gfx;
    struct vk_pipeline_layout *layout;
    struct ir3_shader_variant *variant;
@@ -437,6 +442,7 @@ struct rd_draw_descriptor_cache {
 };
 struct rd_command_buffer {
    struct vk_command_buffer vk;
+   struct rd_descriptor_set *push_descriptor_sets;
    struct rd_pipeline *pipeline;
    struct rd_pipeline *gfx_pipeline;
    struct rd_render *render;

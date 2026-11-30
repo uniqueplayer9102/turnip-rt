@@ -50,12 +50,17 @@ DEBUG_GET_ONCE_BOOL_OPTION(render_query_debug, "RADISH_RENDER_QUERY_DEBUG", fals
 DEBUG_GET_ONCE_BOOL_OPTION(debug_queries, "RADISH_DEBUG_QUERIES", false)
 DEBUG_GET_ONCE_BOOL_OPTION(gmem_conversion_pass, "RADISH_GMEM_CONVERSION_PASS", false)
 DEBUG_GET_ONCE_BOOL_OPTION(gmem_fp16_subpass, "RADISH_GMEM_FP16_SUBPASS", false)
+/* Validation scaffolding only; this does not expose dynamic rendering local
+ * read, nor relax any existing GMEM eligibility checks. Requires the FP16
+ * subpass flag as well. Hardware validation remains outstanding. */
+DEBUG_GET_ONCE_BOOL_OPTION(local_read_prototype, "RADISH_LOCAL_READ_PROTOTYPE", false)
 DEBUG_GET_ONCE_NUM_OPTION(gmem_stop, "RADISH_GMEM_STOP", -1)
 DEBUG_GET_ONCE_NUM_OPTION(gmem_min_draws, "RADISH_GMEM_MIN_DRAWS", 4)
 DEBUG_GET_ONCE_NUM_OPTION(gmem_fp16_bin_w, "RADISH_GMEM_FP16_BIN_W", 0)
 DEBUG_GET_ONCE_NUM_OPTION(gmem_fp16_bin_h, "RADISH_GMEM_FP16_BIN_H", 0)
 DEBUG_GET_ONCE_BOOL_OPTION(descriptor_arena, "RADISH_DESCRIPTOR_ARENA", true)
 DEBUG_GET_ONCE_BOOL_OPTION(draw_descriptor_cache, "RADISH_DRAW_DESCRIPTOR_CACHE", true)
+DEBUG_GET_ONCE_BOOL_OPTION(gfx_push_ranges, "RADISH_GFX_PUSH_RANGES", true)
 
 enum ir3_wavesize_option
 rd_fragment_wavesize(void)
@@ -210,6 +215,20 @@ rd_gfx_lower_buffer(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 /* subpassLoad(ia[, sample]) -> texelFetch(ia, ivec2(gl_FragCoord.xy) + offset[, sample])
  * on a non-arrayed 2D (or 2D multisample) texture. */
 static bool
+rd_local_read_input_index_valid(nir_shader *nir)
+{
+   nir_foreach_variable_with_modes(var, nir, nir_var_uniform) {
+      const struct glsl_type *type = glsl_without_array(var->type);
+      if (glsl_type_is_image(type) &&
+          (glsl_get_sampler_dim(type) == GLSL_SAMPLER_DIM_SUBPASS ||
+           glsl_get_sampler_dim(type) == GLSL_SAMPLER_DIM_SUBPASS_MS) &&
+          (var->data.index != 0 || glsl_type_is_array(var->type)))
+         return false;
+   }
+   return true;
+}
+
+static bool
 rd_lower_subpass_load(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
    if (intr->intrinsic != nir_intrinsic_image_deref_load &&
@@ -294,6 +313,28 @@ rd_lower_view_index(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+static void
+rd_gfx_push_range(struct rd_gfx_shader *shader, const struct vk_pipeline_layout *layout,
+                  VkShaderStageFlagBits stage, bool trim)
+{
+   shader->push_first = 0;
+   shader->push_end = trim ? 0 : RD_GFX_PUSH_DWORDS;
+   if (!trim)
+      return;
+
+   /* Vulkan allows a stage to appear in at most one range. The packet
+    * addresses vec4s; keep the enclosing vec4 even for a scalar at its end. */
+   for (uint32_t i = 0; i < layout->push_range_count; i++) {
+      const VkPushConstantRange *r = &layout->push_ranges[i];
+      if (!(r->stageFlags & stage))
+         continue;
+      uint64_t end = (uint64_t)r->offset + r->size;
+      shader->push_first = MIN2(r->offset / 16 * 4, RD_GFX_PUSH_DWORDS);
+      shader->push_end = MIN2(DIV_ROUND_UP(end, 16) * 4, RD_GFX_PUSH_DWORDS);
+      break;
+   }
+}
+
 static VkResult
 rd_gfx_compile(struct rd_device *device, struct rd_pipeline *pipeline,
                struct rd_gfx_shader *shader,
@@ -306,6 +347,11 @@ rd_gfx_compile(struct rd_device *device, struct rd_pipeline *pipeline,
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    shader->res->layout = pipeline->layout;
    shader->res->compile_flags = flags;
+   rd_gfx_push_range(shader, pipeline->layout, stage->stage, debug_get_option_gfx_push_ranges());
+   /* Prototype eligibility uses SPIR-V input indices, not serialized resource
+    * metadata. Compile afresh rather than trust a cache without that field. */
+   if (debug_get_option_local_read_prototype())
+      cache = VK_NULL_HANDLE;
    bool cached = rd_pipeline_cache_restore(device, shader->res, cache, stage, flags);
    if (debug_get_bool_option("RADISH_GFX_CACHE_DEBUG", false))
       fprintf(stderr, "RADISH_GFX_CACHE stage=%u enabled=%u hit=%u\n",
@@ -347,6 +393,8 @@ rd_gfx_compile(struct rd_device *device, struct rd_pipeline *pipeline,
       }
    }
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+      if (debug_get_option_local_read_prototype())
+         shader->res->local_read_input_invalid = !rd_local_read_input_index_valid(nir);
       /* subpassLoad: a texel fetch of the input attachment's view at the
        * fragment's position */
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, rd_lower_subpass_load,
@@ -684,12 +732,43 @@ rd_render_view_fits(const struct vk_image_view *view, VkRect2D area, uint32_t la
 }
 
 static bool
+rd_attachment_ops_supported(VkAttachmentLoadOp load, VkAttachmentStoreOp store,
+                            bool depth_stencil)
+{
+   if (load != VK_ATTACHMENT_LOAD_OP_LOAD && load != VK_ATTACHMENT_LOAD_OP_CLEAR &&
+       load != VK_ATTACHMENT_LOAD_OP_DONT_CARE && load != VK_ATTACHMENT_LOAD_OP_NONE_KHR)
+      return false;
+   if (store != VK_ATTACHMENT_STORE_OP_STORE && store != VK_ATTACHMENT_STORE_OP_DONT_CARE &&
+       store != VK_ATTACHMENT_STORE_OP_NONE_KHR)
+      return false;
+   /* The tiled depth/stencil path can copy an otherwise unaccessed aspect. */
+   return !depth_stencil || (load != VK_ATTACHMENT_LOAD_OP_NONE_KHR &&
+                             store != VK_ATTACHMENT_STORE_OP_NONE_KHR);
+}
+
+static bool
+rd_render_color_none(const struct rd_render *render)
+{
+   for (unsigned i = 0; i < render->color_count; i++) {
+      const struct rd_render_attachment *a = &render->color[i];
+      if (a->view && (a->load == VK_ATTACHMENT_LOAD_OP_NONE_KHR ||
+                      a->store == VK_ATTACHMENT_STORE_OP_NONE_KHR))
+         return true;
+   }
+   return false;
+}
+
+static bool
 rd_render_attachment(struct rd_render_attachment *out, const VkRenderingAttachmentInfo *info,
                      VkRect2D area, uint32_t layers)
 {
    if (!info || !info->imageView)
       return true;
    out->view = rd_image_view_from_handle(info->imageView);
+   if (!rd_attachment_ops_supported(info->loadOp, info->storeOp,
+                                    vk_format_has_depth(out->view->vk.format) ||
+                                    vk_format_has_stencil(out->view->vk.format)))
+      return false;
    if (!rd_render_view_fits(&out->view->vk, area, layers))
       return false;
    if (info->resolveMode != VK_RESOLVE_MODE_NONE) {
@@ -753,6 +832,19 @@ rd_gmem_tag_subpass(struct rd_render *render, const struct vk_command_buffer *cm
       pass->attachments[a].store_op == VK_ATTACHMENT_STORE_OP_DONT_CARE;
 }
 
+static bool
+rd_local_read_pattern_valid(VkImageLayout producer, VkImageLayout input,
+                            VkImageLayout consumer, uint32_t input_index,
+                            uint32_t output_location)
+{
+   /* Only the existing distinct-image, pixel-local render-pass pattern.
+    * GENERAL is legal for both roles; no same-draw feedback is implied. */
+   return (producer == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL || producer == VK_IMAGE_LAYOUT_GENERAL) &&
+          (input == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL || input == VK_IMAGE_LAYOUT_GENERAL) &&
+          (consumer == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL || consumer == VK_IMAGE_LAYOUT_GENERAL) &&
+          input_index == 0 && output_location == 0;
+}
+
 VKAPI_ATTR void VKAPI_CALL
 rd_CmdBeginRendering(VkCommandBuffer handle, const VkRenderingInfo *info)
 {
@@ -800,6 +892,16 @@ rd_CmdBeginRendering(VkCommandBuffer handle, const VkRenderingInfo *info)
    if ((info->flags & VK_RENDERING_LOCAL_READ_CONCURRENT_ACCESS_CONTROL_BIT_KHR) &&
        rd_gmem_fp16_subpass_enabled())
       rd_gmem_tag_subpass(render, &command->vk);
+   if (debug_get_option_local_read_prototype() && render->gmem_subpass_role != RD_GMEM_SUBPASS_NONE) {
+      const struct vk_render_pass *pass = command->vk.render_pass;
+      const struct vk_subpass *src = &pass->subpasses[0], *dst = &pass->subpasses[1];
+      /* InputAttachmentIndex 0 selects the producer, whereas output location
+       * 0 selects the other image. Unsupported layouts fall back to sysmem. */
+      if (!rd_local_read_pattern_valid(src->color_attachments[0].layout,
+                                      dst->input_attachments[0].layout,
+                                      dst->color_attachments[0].layout, 0, 0))
+         render->gmem_subpass_role = RD_GMEM_SUBPASS_NONE;
+   }
    struct rd_command *recorded = rd_command_append(command, RD_CMD_RENDER);
    if (!recorded) {
       rd_render_free(command, render);
@@ -2073,6 +2175,16 @@ rd_gfx_const(struct fd_ringbuffer *ring, enum a4xx_state_block sb, uint32_t cons
 }
 
 static void
+rd_gfx_emit_push(struct fd_ringbuffer *ring, enum a4xx_state_block sb,
+                 const struct rd_gfx_shader *shader, unsigned constlen, const uint32_t *push)
+{
+   unsigned first = shader->push_first;
+   unsigned end = MIN2(shader->push_end, constlen);
+   if (end > first)
+      rd_gfx_const(ring, sb, first, end - first, push + first);
+}
+
+static void
 rd_gfx_consts(struct fd_ringbuffer *ring, struct rd_device *device,
               const struct rd_gfx_shader *shader, enum a4xx_state_block sb,
               const struct rd_draw *draw, const struct rd_descriptor *descriptors,
@@ -2082,7 +2194,7 @@ rd_gfx_consts(struct fd_ringbuffer *ring, struct rd_device *device,
    const struct ir3_const_state *state = ir3_const_state(v);
    unsigned constlen = v->constlen * 4;
    /* push constants */
-   rd_gfx_const(ring, sb, 0, MIN2(RD_GFX_PUSH_DWORDS, constlen), draw->push);
+   rd_gfx_emit_push(ring, sb, shader, constlen, draw->push);
    if (load_view && RD_GFX_VIEW_DWORD < constlen) {
       const uint32_t view[4] = { view_index };
       rd_gfx_const(ring, sb, RD_GFX_VIEW_DWORD, 4, view);
@@ -3191,10 +3303,11 @@ rd_execute_render(struct rd_device *device, const struct rd_render *render,
       for (unsigned j = 0; j < part.color_count; j++)
          atts[2 + j] = &part.color[j];
       for (unsigned j = 0; j < 2 + part.color_count; j++) {
-         if (first)
+         if (first && atts[j]->load != VK_ATTACHMENT_LOAD_OP_NONE_KHR)
             atts[j]->load = VK_ATTACHMENT_LOAD_OP_LOAD;
          if (!last) {
-            atts[j]->store = VK_ATTACHMENT_STORE_OP_STORE;
+            if (atts[j]->store != VK_ATTACHMENT_STORE_OP_NONE_KHR)
+               atts[j]->store = VK_ATTACHMENT_STORE_OP_STORE;
             atts[j]->resolve = NULL;
          }
       }
@@ -3675,6 +3788,10 @@ static bool
 rd_execute_render_gmem_supported(struct rd_device *device,
                                  const struct rd_render *render)
 {
+   /* Bypass emits no load/store operations. Keep NONE there, including
+    * timestamp segments: GMEM boundary preservation can restore whole tiles. */
+   if (rd_render_color_none(render))
+      return false;
    if (!rd_gmem_enabled(device))
       return false;
    if (render->depth.view || render->stencil.view)
@@ -3966,6 +4083,8 @@ rd_gmem_fp16_draw(const struct rd_draw *draw, const struct rd_image *src,
 {
    const struct rd_gfx_pipeline *gfx = draw->pipeline->gfx;
    const struct rd_pipeline *fs = gfx->fs.res;
+   if (debug_get_option_local_read_prototype() && fs->local_read_input_invalid)
+      return false;
    if (draw->barrier || draw->indexed || draw->indirect ||
        (gfx->state.vi && gfx->state.vi->attributes_valid) ||
        gfx->vs.res->resource_count || fs->buffer_count || fs->resource_usage.image_count ||
@@ -3987,6 +4106,10 @@ rd_gmem_fp16_draw(const struct rd_draw *draw, const struct rd_image *src,
          return false;
       const struct vk_image_view *view = &desc->image_view->vk;
       if (fs->resources[i].type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
+         if (debug_get_option_local_read_prototype() &&
+             desc->image_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+             desc->image_layout != VK_IMAGE_LAYOUT_GENERAL)
+            return false;
          if (!input_slot || input != UINT32_MAX || view->image != &src->vk ||
              view->format != VK_FORMAT_R16G16B16A16_SFLOAT ||
              view->aspects != VK_IMAGE_ASPECT_COLOR_BIT || view->view_type != VK_IMAGE_VIEW_TYPE_2D ||

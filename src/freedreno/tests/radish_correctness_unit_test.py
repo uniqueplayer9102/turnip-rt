@@ -155,6 +155,11 @@ def main():
                 'rd_offsets', 'rd_CmdBlitImage2', 'rd_CmdResolveImage2')))
         (directory / 'render_timestamps_under_test.h').write_text(
             extract(query, 'rd_CmdWriteTimestamp2') + extract(graphics, 'rd_execute_render'))
+        (directory / 'attachment_none_under_test.h').write_text(
+            extract(graphics, 'rd_attachment_ops_supported') + extract(graphics, 'rd_render_color_none'))
+        assert 'if (rd_render_color_none(render))' in extract(graphics, 'rd_execute_render_gmem_supported')
+        assert '.EXT_load_store_op_none = true' not in instance
+        assert '.KHR_load_store_op_none = true' not in instance
         (directory / 'sync_waits_under_test.h').write_text(
             extract(sync_header, 'vk_sync_waits_have_timeline'))
         (directory / 'pending_wait_under_test.h').write_text(''.join(
@@ -172,6 +177,8 @@ def main():
         (directory / 'push_constants_under_test.h').write_text(
             extract(command, 'rd_push_constants_covered') +
             extract(command, 'rd_CmdPushConstants'))
+        (directory / 'gfx_push_under_test.h').write_text(''.join(
+            extract(graphics, name) for name in ('rd_gfx_push_range', 'rd_gfx_const', 'rd_gfx_emit_push')))
         set_version = private[private.index('struct rd_descriptor_set_version {'):
                               private.index('struct rd_descriptor_set {')]
         (directory / 'descriptor_set_version_under_test.h').write_text(set_version)
@@ -212,15 +219,30 @@ def main():
         (directory / 'ring_backings_under_test.h').write_text(
             extract(queue, 'rd_ring_backings'))
         includes = ['-I', str(directory)]
+        (directory / 'descriptor_bind_noop_under_test.h').write_text(
+            extract(command, 'rd_descriptor_bind_noop'))
+        (directory / 'local_read_pattern_under_test.h').write_text(
+            extract(graphics, 'rd_local_read_pattern_valid'))
+        (directory / 'push_immutable_under_test.h').write_text(
+            extract(descriptor, 'rd_push_immutable_samplers'))
+        bank = descriptor.index('static struct rd_descriptor_set *\nrd_push_descriptor_bank(')
+        (directory / 'push_bank_under_test.h').write_text(
+            descriptor[bank:descriptor.index('\n}', bank) + 3] + '\n' +
+            extract(command, 'rd_free_push_descriptor_banks'))
         if args.include:
             includes += ['-I', str(args.include)]
         for compiler, source, standard in ((args.cc, 'radish_correctness_unit_test.c', '-std=gnu11'),
+                                            (args.cc, 'radish_attachment_none_test.c', '-std=gnu11'),
                                             (args.cc, 'radish_pending_wait_test.c', '-std=gnu11'),
                                             (args.cxx, 'radish_cache_metadata_test.cpp', '-std=c++17')):
             binary = directory / Path(source).stem
             subprocess.run([*shlex.split(compiler), standard, '-Wall', '-Wextra', '-Werror', '-O2',
                             *includes, '-o', str(binary), str(tests / source)], check=True)
             subprocess.run([str(binary)], check=True, timeout=15)
+        binary = directory / 'radish_push_bank_test'
+        subprocess.run([*shlex.split(args.cc), '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2',
+                        *includes, '-o', str(binary), str(tests / 'radish_push_bank_test.c')], check=True)
+        subprocess.run([str(binary)], check=True, timeout=15)
     print('QUERY_POLICY PASS: accounting waits for completion; ordinary renders remain deferred; unsupported statistics are not advertised')
 
 
