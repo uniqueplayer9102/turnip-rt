@@ -173,7 +173,10 @@ typedef struct nir_mem_access_size_align {
 #include "subword_under_test.h"
 #include "blit_src_under_test.h"
 
-struct vk_device_extension_table { bool KHR_swapchain, KHR_incremental_present, GOOGLE_display_timing; };
+struct vk_device_extension_table {
+   bool KHR_swapchain, KHR_incremental_present, GOOGLE_display_timing;
+   bool KHR_swapchain_maintenance1, EXT_swapchain_maintenance1;
+};
 #include "device_extensions_under_test.h"
 
 struct rd_image_level { VkDeviceSize array_pitch; };
@@ -1828,11 +1831,17 @@ static void test_image_pitch(void)
 
 static void test_device_extensions(void)
 {
-   struct vk_device_extension_table extensions = {true, true, true};
+   struct vk_device_extension_table extensions = {
+      .KHR_swapchain = true, .KHR_incremental_present = true,
+      .GOOGLE_display_timing = true,
+      .KHR_swapchain_maintenance1 = true, .EXT_swapchain_maintenance1 = true,
+   };
    rd_device_extensions_for_mode(&extensions, true);
    assert(extensions.KHR_swapchain && extensions.KHR_incremental_present && extensions.GOOGLE_display_timing);
+   assert(extensions.KHR_swapchain_maintenance1 && extensions.EXT_swapchain_maintenance1);
    rd_device_extensions_for_mode(&extensions, false);
    assert(!extensions.KHR_swapchain && !extensions.KHR_incremental_present && !extensions.GOOGLE_display_timing);
+   assert(!extensions.KHR_swapchain_maintenance1 && !extensions.EXT_swapchain_maintenance1);
 }
 
 static void test_blit_src(void)

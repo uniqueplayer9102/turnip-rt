@@ -75,6 +75,8 @@ rd_GetPhysicalDeviceExternalSemaphorePropertiesKHR(VkPhysicalDevice handle,
 static const struct vk_instance_extension_table rd_instance_extensions = {
    .KHR_surface = true,
    .KHR_get_surface_capabilities2 = true,
+   .KHR_surface_maintenance1 = true,
+   .EXT_surface_maintenance1 = true,
    .EXT_headless_surface = true,
 #ifdef VK_USE_PLATFORM_WAYLAND_KHR
    .KHR_wayland_surface = true,
@@ -94,6 +96,8 @@ static const struct vk_instance_extension_table rd_instance_extensions = {
 
 static const struct vk_device_extension_table rd_device_extensions = {
    .KHR_swapchain = true,
+   .KHR_swapchain_maintenance1 = true,
+   .EXT_swapchain_maintenance1 = true,
    .KHR_incremental_present = true,
    .KHR_calibrated_timestamps = true,
    .GOOGLE_display_timing = true,
@@ -131,9 +135,23 @@ rd_device_extensions_for_mode(struct vk_device_extension_table *extensions, bool
 {
    if (!graphics) {
       extensions->KHR_swapchain = false;
+      extensions->KHR_swapchain_maintenance1 = false;
+      extensions->EXT_swapchain_maintenance1 = false;
       extensions->KHR_incremental_present = false;
       extensions->GOOGLE_display_timing = false;
    }
+}
+
+static void
+rd_device_extensions_for_wsi(struct vk_device_extension_table *extensions,
+                            bool graphics, bool timeline)
+{
+   rd_device_extensions_for_mode(extensions, graphics);
+   /* Shared WSI's present-wait semaphore must use the same runtime support
+    * as KHR_timeline_semaphore.  Neither extension is useful without WSI.
+    */
+   extensions->KHR_present_id = graphics && timeline;
+   extensions->KHR_present_wait = graphics && timeline;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -351,7 +369,7 @@ rd_try_create_physical(struct vk_instance *instance, drmDevicePtr drm,
       physical->sync_type.get_value && physical->sync_type.signal &&
       physical->sync_type.wait_many;
    struct vk_device_extension_table extensions = rd_device_extensions;
-   rd_device_extensions_for_mode(&extensions, rd_graphics_enabled());
+   rd_device_extensions_for_wsi(&extensions, rd_graphics_enabled(), timeline);
    extensions.KHR_external_semaphore = sync_file;
    extensions.KHR_external_semaphore_fd = sync_file;
    extensions.KHR_timeline_semaphore = timeline;
@@ -359,6 +377,12 @@ rd_try_create_physical(struct vk_instance *instance, drmDevicePtr drm,
    properties.maxTimelineSemaphoreValueDifference = timeline ? UINT64_MAX : 0;
    const struct vk_features features = { .pipelineStatisticsQuery = false, .robustBufferAccess = true,
       .samplerYcbcrConversion = true,
+      /* Shared WSI signals present fences after client waits and GPU blits,
+       * which guarantees resource reclamation, not physical scanout.
+       */
+      .swapchainMaintenance1 = extensions.KHR_swapchain_maintenance1,
+      .presentId = extensions.KHR_present_id,
+      .presentWait = extensions.KHR_present_wait,
       .synchronization2 = true,
       .multiview = true, .occlusionQueryPrecise = true, .hostQueryReset = true,
       .multiDraw = rd_graphics_enabled(),

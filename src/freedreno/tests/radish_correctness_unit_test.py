@@ -56,6 +56,17 @@ def main():
     assert 'vk_physical_device_dispatch_table_from_entrypoints(&dispatch,' in instance
     assert '&vk_common_physical_device_entrypoints, false)' in instance
     assert '.KHR_xcb_surface = true,' in instance
+    for extension in ('KHR_surface_maintenance1', 'EXT_surface_maintenance1',
+                      'KHR_swapchain_maintenance1', 'EXT_swapchain_maintenance1'):
+        assert '.' + extension + ' = true,' in instance
+    for feature, extension in (('swapchainMaintenance1', 'KHR_swapchain_maintenance1'),
+                               ('presentId', 'KHR_present_id'), ('presentWait', 'KHR_present_wait')):
+        assert '.' + feature + ' = extensions.' + extension in instance
+    assert 'rd_device_extensions_for_wsi(&extensions, rd_graphics_enabled(), timeline);' in instance
+    assert 'extensions.KHR_timeline_semaphore = timeline;' in instance
+    for extension in ('EXT_present_mode_fifo_latest_ready', 'KHR_present_mode_fifo_latest_ready',
+                      'EXT_present_timing', 'KHR_present_id2', 'KHR_present_wait2'):
+        assert '.' + extension + ' = true' not in instance
     assert 'util_dynarray_append(' not in graphics
     assert re.search(r'if \(draw->rasterizer_discard\)\s*\n\s*nr = 0;', graphics)
     assert re.search(r'rd_CmdWaitEvents2\([\s\S]{0,600}?if \(command->render\)', event)
@@ -110,6 +121,9 @@ def main():
             extract((driver / 'rd_image.c').read_text(), 'rd_image_required_blit_src'))
         (directory / 'device_extensions_under_test.h').write_text(
             extract(instance, 'rd_device_extensions_for_mode'))
+        (directory / 'wsi_extensions_under_test.h').write_text(
+            extract(instance, 'rd_device_extensions_for_mode') +
+            extract(instance, 'rd_device_extensions_for_wsi'))
         (directory / 'mapped_range_under_test.h').write_text(
             extract((driver / 'rd_memory.c').read_text(), 'rd_mapped_range_size'))
         (directory / 'image_pitch_under_test.h').write_text(
@@ -232,6 +246,7 @@ def main():
         if args.include:
             includes += ['-I', str(args.include)]
         for compiler, source, standard in ((args.cc, 'radish_correctness_unit_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_wsi_extensions_test.c', '-std=gnu11'),
                                             (args.cc, 'radish_attachment_none_test.c', '-std=gnu11'),
                                             (args.cc, 'radish_pending_wait_test.c', '-std=gnu11'),
                                             (args.cxx, 'radish_cache_metadata_test.cpp', '-std=c++17')):
