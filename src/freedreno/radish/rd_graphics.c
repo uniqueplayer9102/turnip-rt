@@ -669,19 +669,42 @@ rd_render_free(struct rd_command_buffer *command, struct rd_render *render)
    vk_free(&command->vk.pool->alloc, render);
 }
 
-static void
-rd_render_attachment(struct rd_render_attachment *out, const VkRenderingAttachmentInfo *info)
+static bool
+rd_area_fits(VkRect2D area, uint32_t width, uint32_t height)
+{
+   return area.offset.x >= 0 && area.offset.y >= 0 && area.extent.width && area.extent.height &&
+          (uint64_t)area.offset.x + area.extent.width <= width &&
+          (uint64_t)area.offset.y + area.extent.height <= height;
+}
+
+static bool
+rd_render_view_fits(const struct vk_image_view *view, VkRect2D area, uint32_t layers)
+{
+   return layers <= view->layer_count && rd_area_fits(area, view->extent.width, view->extent.height);
+}
+
+static bool
+rd_render_attachment(struct rd_render_attachment *out, const VkRenderingAttachmentInfo *info,
+                     VkRect2D area, uint32_t layers)
 {
    if (!info || !info->imageView)
-      return;
+      return true;
    out->view = rd_image_view_from_handle(info->imageView);
-   if (info->resolveMode != VK_RESOLVE_MODE_NONE && info->resolveImageView) {
+   if (!rd_render_view_fits(&out->view->vk, area, layers))
+      return false;
+   if (info->resolveMode != VK_RESOLVE_MODE_NONE) {
       out->resolve = rd_image_view_from_handle(info->resolveImageView);
+      if (!out->resolve || !rd_render_view_fits(&out->resolve->vk, area, layers) ||
+          out->view->vk.image->samples != VK_SAMPLE_COUNT_4_BIT ||
+          out->resolve->vk.image->samples != VK_SAMPLE_COUNT_1_BIT ||
+          out->view->vk.format != out->resolve->vk.format)
+         return false;
       out->resolve_mode = info->resolveMode;
    }
    out->load = info->loadOp;
    out->store = info->storeOp;
    out->clear = info->clearValue;
+   return true;
 }
 
 static bool rd_render_add_clear(struct rd_command_buffer *command, struct rd_render *render,
@@ -739,6 +762,15 @@ rd_CmdBeginRendering(VkCommandBuffer handle, const VkRenderingInfo *info)
       rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
       return;
    }
+   const struct vk_properties *limits = &command->vk.base.device->physical->properties;
+   uint32_t layers = info->viewMask ? util_last_bit(info->viewMask) : info->layerCount;
+   if (!layers || info->layerCount > limits->maxFramebufferLayers ||
+       (info->viewMask && layers > limits->maxMultiviewViewCount) ||
+       !rd_area_fits(info->renderArea, limits->maxFramebufferWidth, limits->maxFramebufferHeight) ||
+       (info->colorAttachmentCount && !info->pColorAttachments)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    struct rd_render *render = vk_zalloc(&command->vk.pool->alloc, sizeof(*render), 8,
                                         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
    if (!render) {
@@ -748,17 +780,19 @@ rd_CmdBeginRendering(VkCommandBuffer handle, const VkRenderingInfo *info)
    util_dynarray_init(&render->draws, NULL);
    render->descriptor_arena = debug_get_option_descriptor_arena();
    render->area = info->renderArea;
-   render->layers = info->layerCount;
+   render->layers = info->viewMask ? 1 : layers;
    render->view_mask = info->viewMask;
    render->color_count = info->colorAttachmentCount;
    render->samples = 1;
    for (uint32_t i = 0; i < render->color_count; i++) {
-      rd_render_attachment(&render->color[i], &info->pColorAttachments[i]);
+      if (!rd_render_attachment(&render->color[i], &info->pColorAttachments[i], render->area, layers))
+         goto invalid_attachment;
       if (render->color[i].view)
          render->samples = MAX2(render->samples, render->color[i].view->vk.image->samples);
    }
-   rd_render_attachment(&render->depth, info->pDepthAttachment);
-   rd_render_attachment(&render->stencil, info->pStencilAttachment);
+   if (!rd_render_attachment(&render->depth, info->pDepthAttachment, render->area, layers) ||
+       !rd_render_attachment(&render->stencil, info->pStencilAttachment, render->area, layers))
+      goto invalid_attachment;
    if (render->depth.view)
       render->samples = MAX2(render->samples, render->depth.view->vk.image->samples);
    if (render->stencil.view)
@@ -792,6 +826,11 @@ rd_CmdBeginRendering(VkCommandBuffer handle, const VkRenderingInfo *info)
    if (ds_aspects)
       rd_render_add_clear(command, render, render->area, -1, ds_aspects, ds_value, 0, render->layers);
    render->load_clear_pending = render->draws.size != 0;
+   return;
+
+invalid_attachment:
+   rd_render_free(command, render);
+   rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -831,7 +870,14 @@ rd_CmdBindIndexBuffer(VkCommandBuffer handle, VkBuffer buffer, VkDeviceSize offs
                       VkIndexType type)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
-   command->index_buffer = rd_buffer_from_handle(buffer);
+   VK_FROM_HANDLE(rd_buffer, indices, buffer);
+   if ((type != VK_INDEX_TYPE_UINT16 && type != VK_INDEX_TYPE_UINT32) ||
+       !indices || !indices->memory || !(indices->vk.usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) ||
+       offset >= indices->vk.size || offset % (type == VK_INDEX_TYPE_UINT16 ? 2 : 4)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
+   command->index_buffer = indices;
    command->index_offset = offset;
    command->index_type = type;
 }
@@ -1022,6 +1068,15 @@ rd_render_append_meta_draw(struct util_dynarray *draws, const struct rd_draw *dr
    return true;
 }
 
+static bool
+rd_clear_rect_fits(const struct rd_render *render, VkRect2D rect, uint32_t first, uint32_t count)
+{
+   return count && first < render->layers && count <= render->layers - first &&
+          rect.offset.x >= render->area.offset.x && rect.offset.y >= render->area.offset.y &&
+          rd_area_fits(rect, render->area.offset.x + render->area.extent.width,
+                       render->area.offset.y + render->area.extent.height);
+}
+
 bool
 rd_render_execute(struct rd_command_buffer *primary, const struct rd_render *src)
 {
@@ -1045,6 +1100,13 @@ rd_render_execute(struct rd_command_buffer *primary, const struct rd_render *src
       return false;
    }
    util_dynarray_foreach(&src->draws, struct rd_draw, draw) {
+      /* The render area and framebuffer layer count are not inherited by a
+       * secondary; check its clear rectangles once the framebuffer is known. */
+      if (src->continued && draw->layer_count &&
+          !rd_clear_rect_fits(dst, draw->scissor, draw->layer_first, draw->layer_count)) {
+         rd_set_error(&primary->vk, VK_ERROR_UNKNOWN);
+         return false;
+      }
       struct rd_draw copy = *draw;
       if (!rd_clone_descriptors(primary, dst, draw->descriptors[0],
              draw->pipeline->gfx->vs.res->resource_count, &copy.descriptors[0]) ||
@@ -1071,6 +1133,7 @@ rd_render_execute(struct rd_command_buffer *primary, const struct rd_render *src
    }
    dst->trailing_barrier |= src->trailing_barrier;
    dst->load_clear_pending |= src->load_clear_pending;
+   dst->has_timestamp |= src->has_timestamp;
    return true;
 }
 
@@ -1089,6 +1152,7 @@ rd_render_query(struct rd_command_buffer *command, struct rd_query_pool *pool,
    }
    if (!command->render)
       return false;
+   command->render->has_timestamp |= pool->vk.query_type == VK_QUERY_TYPE_TIMESTAMP;
    struct rd_render_query op = {
       .pool = pool, .query = query, .end = end,
       .draw_index = util_dynarray_num_elements(&command->render->draws, struct rd_draw),
@@ -3019,9 +3083,9 @@ rd_execute_render_layers(struct rd_device *device, const struct rd_render *rende
    return result;
 }
 
-VkResult
-rd_execute_render(struct rd_device *device, const struct rd_render *render,
-                  struct rd_submit_window *window)
+static VkResult
+rd_execute_render_pass(struct rd_device *device, const struct rd_render *render,
+                       struct rd_submit_window *window)
 {
    if (!render->view_mask && render->layers > 1)
       return rd_execute_render_layers(device, render, window);
@@ -3084,6 +3148,72 @@ rd_execute_render(struct rd_device *device, const struct rd_render *render,
       if (result != VK_SUCCESS)
          break;
    }
+   return result;
+}
+
+/* A timestamp must be ordered with the draws on either side, including all
+ * their layer/view replays. Finish the preceding draws, sample the GPU clock,
+ * then continue with the stored attachments. Load-op clears are already draws. */
+VkResult
+rd_execute_render(struct rd_device *device, const struct rd_render *render,
+                  struct rd_submit_window *window)
+{
+   if (!render->has_timestamp)
+      return rd_execute_render_pass(device, render, window);
+
+   const unsigned ndraws = util_dynarray_num_elements(&render->draws, struct rd_draw);
+   const unsigned nqueries = util_dynarray_num_elements(&render->queries, struct rd_render_query);
+   const struct rd_render_query *ops = util_dynarray_begin(&render->queries);
+   unsigned first = 0;
+   struct util_dynarray queries;
+   util_dynarray_init(&queries, NULL);
+   VkResult result = VK_SUCCESS;
+   for (unsigned i = 0; i <= nqueries; i++) {
+      const bool last = i == nqueries;
+      unsigned end = last ? ndraws : ops[i].draw_index;
+      if (!last && ops[i].pool->vk.query_type != VK_QUERY_TYPE_TIMESTAMP) {
+         struct rd_render_query q = ops[i];
+         q.draw_index -= first;
+         if (!rd_render_append_query(&queries, &q)) {
+            result = VK_ERROR_OUT_OF_HOST_MEMORY;
+            break;
+         }
+         continue;
+      }
+
+      struct rd_render part = *render;
+      part.has_timestamp = false;
+      if (end > first)
+         part.draws.data = util_dynarray_element(&render->draws, struct rd_draw, first);
+      part.draws.size = part.draws.capacity = (end - first) * sizeof(struct rd_draw);
+      part.queries = queries;
+      struct rd_render_attachment *atts[RD_MAX_RTS + 2] = { &part.depth, &part.stencil };
+      for (unsigned j = 0; j < part.color_count; j++)
+         atts[2 + j] = &part.color[j];
+      for (unsigned j = 0; j < 2 + part.color_count; j++) {
+         if (first)
+            atts[j]->load = VK_ATTACHMENT_LOAD_OP_LOAD;
+         if (!last) {
+            atts[j]->store = VK_ATTACHMENT_STORE_OP_STORE;
+            atts[j]->resolve = NULL;
+         }
+      }
+      if (last || part.draws.size || queries.size)
+         result = rd_execute_render_pass(device, &part, NULL);
+      if (result != VK_SUCCESS || last)
+         break;
+
+      struct rd_query_command stamp = {
+         .pool = ops[i].pool, .first = ops[i].query,
+         .count = render->view_mask ? util_bitcount(render->view_mask) : 1,
+      };
+      result = rd_execute_query(device, RD_CMD_QUERY_TIMESTAMP, &stamp);
+      if (result != VK_SUCCESS)
+         break;
+      first = end;
+      util_dynarray_clear(&queries);
+   }
+   util_dynarray_fini(&queries);
    return result;
 }
 
@@ -3415,7 +3545,7 @@ struct rd_gmem_layout {
 static unsigned
 rd_gmem_div_align(unsigned num, unsigned denom, unsigned al)
 {
-   return align(DIV_ROUND_UP(num, denom), al);
+   return align(1 + (num - 1) / denom, al);
 }
 
 static bool
@@ -3447,17 +3577,13 @@ rd_gmem_layout_init(struct rd_gmem_layout *l, uint32_t cpp, uint32_t width,
          return true;
       }
    }
-   l->bin_w = rd_gmem_div_align(width, 1, info->tile_align_w);
-   l->bin_h = rd_gmem_div_align(height, 1, info->tile_align_h);
-   unsigned nbins_x = 1, nbins_y = 1;
-   while (l->bin_w > info->tile_max_w) {
-      nbins_x++;
-      l->bin_w = rd_gmem_div_align(width, nbins_x, info->tile_align_w);
-   }
-   while (l->bin_h > info->tile_max_h) {
-      nbins_y++;
-      l->bin_h = rd_gmem_div_align(height, nbins_y, info->tile_align_h);
-   }
+   uint32_t max_w = info->tile_max_w - info->tile_max_w % info->tile_align_w;
+   uint32_t max_h = info->tile_max_h - info->tile_max_h % info->tile_align_h;
+   if (!max_w || !max_h)
+      return false;
+   unsigned nbins_x = 1 + (width - 1) / max_w, nbins_y = 1 + (height - 1) / max_h;
+   l->bin_w = rd_gmem_div_align(width, nbins_x, info->tile_align_w);
+   l->bin_h = rd_gmem_div_align(height, nbins_y, info->tile_align_h);
    while (!rd_gmem_layout_fits(l, gmem_size)) {
       if (nbins_x >= 32 && nbins_y >= 32)
          return false;
@@ -3994,7 +4120,8 @@ rd_try_gmem_fp16_subpasses(struct rd_device *device, const struct rd_render *src
    struct rd_gmem_layout b = { .bin_w = a.bin_w, .bin_h = a.bin_h, .cpp = 4,
       .cbuf_base = a.bin_w * a.bin_h * a.cpp };
    /* The A506's 64x32 tile alignment keeps the second target 16 KiB aligned. */
-   assert(!(b.cbuf_base % (16 * 1024)) && rd_gmem_layout_fits(&b, device->gmem_size));
+   if (b.cbuf_base % (16 * 1024) || !rd_gmem_layout_fits(&b, device->gmem_size))
+      return VK_NOT_READY;
 
    struct fd_submit *submit = fd_submit_new(device->pipe);
    if (!submit)
@@ -4169,11 +4296,13 @@ rd_execute_render_gmem(struct rd_device *device, const struct rd_render *render,
    const struct rd_image_view *view = render->color[0].view;
    const struct rd_image *image = container_of(view->vk.image, struct rd_image, vk);
    const struct fd_dev_info *info = &device->info;
+   VkExtent3D extent = vk_image_mip_level_extent(&image->vk, view->vk.base_mip_level);
+   if (!rd_area_fits(render->area, extent.width, extent.height))
+      return VK_ERROR_UNKNOWN;
    uint32_t minx = render->area.offset.x & ~(info->gmem_align_w - 1);
    uint32_t miny = render->area.offset.y & ~(info->gmem_align_h - 1);
    uint32_t area_maxx = render->area.offset.x + render->area.extent.width;
    uint32_t area_maxy = render->area.offset.y + render->area.extent.height;
-   VkExtent3D extent = vk_image_mip_level_extent(&image->vk, view->vk.base_mip_level);
    uint32_t maxx = MIN2(align(area_maxx, info->gmem_align_w), extent.width);
    uint32_t maxy = MIN2(align(area_maxy, info->gmem_align_h), extent.height);
    uint32_t width = maxx - minx;
@@ -4670,12 +4799,25 @@ rd_CmdClearAttachments(VkCommandBuffer handle, uint32_t count, const VkClearAtta
          return;
       render->continued = true;
    }
-   if (!render) {
+   if (!render || (count && !attachments) || (rect_count && !rects)) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
       return;
    }
+   uint32_t colors = render->continued ? command->inherit_color_count : render->color_count;
+   for (uint32_t i = 0; i < count; i++) {
+      if ((attachments[i].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) &&
+          attachments[i].colorAttachment >= MIN2(colors, RD_MAX_RTS)) {
+         rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+         return;
+      }
+   }
    for (uint32_t r = 0; r < rect_count; r++) {
       uint32_t first = rects[r].baseArrayLayer, layers = rects[r].layerCount;
+      if (!layers || (!render->continued && !rd_clear_rect_fits(render, rects[r].rect, first, layers)) ||
+          (render->continued && command->inherit_view_mask && (first || layers != 1))) {
+         rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+         return;
+      }
       for (uint32_t i = 0; i < count; i++) {
          const VkClearAttachment *a = &attachments[i];
          if (a->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT)
@@ -5064,11 +5206,10 @@ rd_execute_image_resolve(struct rd_device *device, const struct rd_blit *blit)
    const int32_t (*sr)[3] = blit->src_offsets, (*d)[3] = blit->dst_offsets;
    VkRect2D area = { { d[0][0], d[0][1] },
                      { d[1][0] - d[0][0], d[1][1] - d[0][1] } };
-   /* a 3D destination takes the source layers as slices from dstOffset.z */
+   /* A resolve to a 3D destination writes one slice at dstOffset.z. */
    bool dst3d = blit->dst->vk.image_type == VK_IMAGE_TYPE_3D;
    uint32_t dst_first = dst3d ? (uint32_t)d[0][2] : blit->dst_layer;
-   uint32_t layers = dst3d ? MAX2(blit->layers, (uint32_t)(d[1][2] - d[0][2])) : blit->layers;
-   for (uint32_t i = 0; i < layers; i++) {
+   for (uint32_t i = 0; i < blit->layers; i++) {
       struct rd_image_view src, dst;
       rd_internal_view(&src, blit->src, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT,
                        blit->src_level, blit->src_layer + i);
@@ -5130,6 +5271,57 @@ rd_execute_blit(struct rd_device *device, const struct rd_blit *blit)
 
 /* --- recording ---------------------------------------------------------------- */
 
+static bool
+rd_meta_subresource(const struct vk_image *image, const VkImageSubresourceLayers *sub,
+                    uint32_t *layers, VkExtent3D *extent)
+{
+   if (image->aspects != VK_IMAGE_ASPECT_COLOR_BIT || sub->aspectMask != VK_IMAGE_ASPECT_COLOR_BIT ||
+       sub->mipLevel >= image->mip_levels || sub->baseArrayLayer >= image->array_layers)
+      return false;
+   *layers = vk_image_subresource_layer_count(image, sub);
+   if (!*layers || *layers > image->array_layers - sub->baseArrayLayer)
+      return false;
+   *extent = vk_image_mip_level_extent(image, sub->mipLevel);
+   return true;
+}
+
+static bool
+rd_offset_fits(VkExtent3D limit, VkOffset3D offset)
+{
+   return (uint32_t)offset.x <= limit.width && (uint32_t)offset.y <= limit.height &&
+          (uint32_t)offset.z <= limit.depth;
+}
+
+static bool
+rd_resolve_box_fits(VkExtent3D limit, VkOffset3D offset, VkExtent3D size)
+{
+   return rd_offset_fits(limit, offset) && size.width && size.height && size.depth &&
+          size.width <= limit.width - offset.x && size.height <= limit.height - offset.y &&
+          size.depth <= limit.depth - offset.z;
+}
+
+static bool
+rd_meta_images_valid(const struct rd_command_buffer *cmd, const struct rd_image *src,
+                     VkImageLayout src_layout, const struct rd_image *dst, VkImageLayout dst_layout)
+{
+   return !cmd->render && !cmd->render_continue && src && dst &&
+          (src->vk.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) &&
+          (dst->vk.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
+          (src_layout == VK_IMAGE_LAYOUT_GENERAL || src_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) &&
+          (dst_layout == VK_IMAGE_LAYOUT_GENERAL || dst_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+}
+
+static VkFormatFeatureFlags
+rd_meta_format_features(struct rd_command_buffer *cmd, const struct rd_image *image)
+{
+   VkFormatProperties2 props = { .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2 };
+   rd_GetPhysicalDeviceFormatProperties2(vk_physical_device_to_handle(cmd->vk.base.device->physical),
+                                         image->vk.format, &props);
+   /* Radish reports optimal-tiling features for its supported DRM modifier. */
+   return image->vk.tiling == VK_IMAGE_TILING_LINEAR ? props.formatProperties.linearTilingFeatures :
+                                                       props.formatProperties.optimalTilingFeatures;
+}
+
 static void
 rd_offsets(int32_t out[2][3], const VkOffset3D in[2])
 {
@@ -5146,8 +5338,30 @@ rd_CmdBlitImage2(VkCommandBuffer handle, const VkBlitImageInfo2 *info)
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_image, src, info->srcImage);
    VK_FROM_HANDLE(rd_image, dst, info->dstImage);
+   VkFormatFeatureFlags src_features = VK_FORMAT_FEATURE_BLIT_SRC_BIT;
+   if (info->filter == VK_FILTER_LINEAR)
+      src_features |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+   if (!rd_meta_images_valid(command, src, info->srcImageLayout, dst, info->dstImageLayout) ||
+       (info->regionCount && !info->pRegions) || src->vk.samples != VK_SAMPLE_COUNT_1_BIT ||
+       dst->vk.samples != VK_SAMPLE_COUNT_1_BIT || rd_format_type(src->vk.format) != rd_format_type(dst->vk.format) ||
+       (info->filter != VK_FILTER_NEAREST && info->filter != VK_FILTER_LINEAR) ||
+       (rd_meta_format_features(command, src) & src_features) != src_features ||
+       !(rd_meta_format_features(command, dst) & VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    for (uint32_t i = 0; i < info->regionCount; i++) {
       const VkImageBlit2 *r = &info->pRegions[i];
+      uint32_t src_layers, dst_layers;
+      VkExtent3D se, de;
+      if (!rd_meta_subresource(&src->vk, &r->srcSubresource, &src_layers, &se) ||
+          !rd_meta_subresource(&dst->vk, &r->dstSubresource, &dst_layers, &de) ||
+          src_layers != dst_layers || !rd_offset_fits(se, r->srcOffsets[0]) ||
+          !rd_offset_fits(se, r->srcOffsets[1]) || !rd_offset_fits(de, r->dstOffsets[0]) ||
+          !rd_offset_fits(de, r->dstOffsets[1])) {
+         rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+         return;
+      }
       struct rd_command *recorded = rd_command_append(command, RD_CMD_BLIT);
       if (!recorded)
          return;
@@ -5159,7 +5373,7 @@ rd_CmdBlitImage2(VkCommandBuffer handle, const VkBlitImageInfo2 *info)
       blit->dst_level = r->dstSubresource.mipLevel;
       blit->src_layer = r->srcSubresource.baseArrayLayer;
       blit->dst_layer = r->dstSubresource.baseArrayLayer;
-      blit->layers = vk_image_subresource_layer_count(&src->vk, &r->srcSubresource);
+      blit->layers = src_layers;
       blit->filter = info->filter;
       blit->aspects = r->srcSubresource.aspectMask;
       rd_offsets(blit->src_offsets, r->srcOffsets);
@@ -5173,8 +5387,24 @@ rd_CmdResolveImage2(VkCommandBuffer handle, const VkResolveImageInfo2 *info)
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_image, src, info->srcImage);
    VK_FROM_HANDLE(rd_image, dst, info->dstImage);
+   if (!rd_meta_images_valid(command, src, info->srcImageLayout, dst, info->dstImageLayout) ||
+       (info->regionCount && !info->pRegions) || src->vk.samples != VK_SAMPLE_COUNT_4_BIT ||
+       dst->vk.samples != VK_SAMPLE_COUNT_1_BIT || src->vk.format != dst->vk.format ||
+       !(rd_meta_format_features(command, dst) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    for (uint32_t i = 0; i < info->regionCount; i++) {
       const VkImageResolve2 *r = &info->pRegions[i];
+      uint32_t src_layers, dst_layers;
+      VkExtent3D se, de;
+      if (!rd_meta_subresource(&src->vk, &r->srcSubresource, &src_layers, &se) ||
+          !rd_meta_subresource(&dst->vk, &r->dstSubresource, &dst_layers, &de) ||
+          src_layers != dst_layers || !rd_resolve_box_fits(se, r->srcOffset, r->extent) ||
+          !rd_resolve_box_fits(de, r->dstOffset, r->extent)) {
+         rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+         return;
+      }
       struct rd_command *recorded = rd_command_append(command, RD_CMD_BLIT);
       if (!recorded)
          return;
@@ -5186,7 +5416,7 @@ rd_CmdResolveImage2(VkCommandBuffer handle, const VkResolveImageInfo2 *info)
       blit->dst_level = r->dstSubresource.mipLevel;
       blit->src_layer = r->srcSubresource.baseArrayLayer;
       blit->dst_layer = r->dstSubresource.baseArrayLayer;
-      blit->layers = vk_image_subresource_layer_count(&src->vk, &r->srcSubresource);
+      blit->layers = src_layers;
       blit->aspects = r->srcSubresource.aspectMask;
       VkOffset3D src_offsets[2] = { r->srcOffset, { r->srcOffset.x + r->extent.width,
          r->srcOffset.y + r->extent.height, r->srcOffset.z + r->extent.depth } };

@@ -59,7 +59,6 @@ def main():
     assert 'util_dynarray_append(' not in graphics
     assert re.search(r'if \(draw->rasterizer_discard\)\s*\n\s*nr = 0;', graphics)
     assert re.search(r'rd_CmdWaitEvents2\([\s\S]{0,600}?if \(command->render\)', event)
-    assert re.search(r'rd_CmdWriteTimestamp2\([\s\S]{0,600}?if \(command->render\)', query)
     assert 'rd_query_range(pool, query, 1)' in query[query.index('rd_CmdEndQuery('):][:400]
     assert 'rd_vertex_input_valid(info->pVertexInputState)' in graphics
     assert descriptor.count('rd_descriptor_span_valid(') >= 4
@@ -149,6 +148,13 @@ def main():
             extract(graphics, 'rd_CmdClearDepthStencilImage'))
         (directory / 'clear_ds_types_under_test.h').write_text(
             private[private.index('enum rd_command_type {'):private.index('struct rd_transfer {')])
+        (directory / 'render_bounds_under_test.h').write_text(''.join(
+            extract(graphics, name) for name in ('rd_area_fits', 'rd_render_view_fits',
+                'rd_clear_rect_fits', 'rd_CmdClearAttachments', 'rd_meta_subresource',
+                'rd_offset_fits', 'rd_resolve_box_fits', 'rd_meta_images_valid',
+                'rd_offsets', 'rd_CmdBlitImage2', 'rd_CmdResolveImage2')))
+        (directory / 'render_timestamps_under_test.h').write_text(
+            extract(query, 'rd_CmdWriteTimestamp2') + extract(graphics, 'rd_execute_render'))
         (directory / 'sync_waits_under_test.h').write_text(
             extract(sync_header, 'vk_sync_waits_have_timeline'))
         (directory / 'pending_wait_under_test.h').write_text(''.join(

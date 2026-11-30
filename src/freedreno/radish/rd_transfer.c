@@ -80,7 +80,7 @@ rd_CmdUpdateBuffer(VkCommandBuffer handle, VkBuffer dst_handle,
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_buffer, dst, dst_handle);
-   if (size > 65536 || (offset & 3) || (size & 3) ||
+   if (!data || !size || size > 65536 || (offset & 3) || (size & 3) ||
        !rd_transfer_range(command, dst, offset, size)) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
       return;

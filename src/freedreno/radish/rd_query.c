@@ -289,17 +289,19 @@ rd_CmdWriteTimestamp2(VkCommandBuffer handle, VkPipelineStageFlags2 stage,
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_query_pool, pool, pool_handle);
-   if (command->render) {
-      rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
-      return;
-   }
    if (!pool || pool->vk.query_type != VK_QUERY_TYPE_TIMESTAMP) {
       rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
       return;
    }
-   uint32_t view_mask = command->render ? command->render->view_mask :
-      command->inherit_view_mask;
+   uint32_t view_mask = command->render_continue ? command->inherit_view_mask :
+      command->render ? command->render->view_mask : 0;
    uint32_t count = view_mask ? util_bitcount(view_mask) : 1;
+   if (!rd_query_range(pool, query, count)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
+   if (rd_render_query(command, pool, query, false))
+      return;
    struct rd_query_command *recorded =
       rd_record_query(command, RD_CMD_QUERY_TIMESTAMP, pool, query, count);
    if (recorded)

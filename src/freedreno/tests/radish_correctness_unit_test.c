@@ -82,10 +82,15 @@ struct rd_draw {
 };
 #include "gmem_subpass_roles_under_test.h"
 struct rd_image_view;
-struct rd_render_attachment { void *resolve; struct rd_image_view *view; };
+struct rd_render_attachment {
+   void *resolve; struct rd_image_view *view;
+   VkAttachmentLoadOp load; VkAttachmentStoreOp store;
+};
 struct rd_render {
    struct util_dynarray draws, queries;
    uint32_t view_mask, layers, color_count;
+   VkRect2D area;
+   bool continued, has_timestamp;
    struct rd_render_attachment color[8], depth, stencil;
    enum rd_gmem_subpass_role gmem_subpass_role;
    bool descriptor_arena, gmem_discard;
@@ -291,7 +296,7 @@ static unsigned fd_pipe_dev_id(const void *pipe) { return *(const unsigned *)pip
 static unsigned fd_dev_gpu_id(unsigned id) { return id; }
 static unsigned fd_device_version(const void *fd) { return *(const unsigned *)fd; }
 
-struct vk_image_view { int unused; };
+struct vk_image_view { VkExtent3D extent; uint32_t layer_count; };
 struct rd_image_view {
    struct vk_image_view vk;
    bool ycbcr;
@@ -537,6 +542,7 @@ struct rd_command_buffer {
    uint32_t gfx_push[RD_MAX_PUSH_CONSTANTS_SIZE / 4];
    struct rd_render *render;
    bool render_continue;
+   uint32_t inherit_color_count, inherit_view_mask;
    struct rd_command recorded[2];
    uint32_t recorded_count;
    const struct rd_pipeline *gfx_pipeline;
@@ -571,6 +577,170 @@ static struct rd_command *rd_command_append(struct rd_command_buffer *command,
 #define rd_set_error(command_vk, result) ((command_vk)->error = (result))
 #include "push_constants_under_test.h"
 #include "clear_ds_under_test.h"
+#define RD_MAX_RTS 8
+static struct rd_render *rd_render_new(struct rd_command_buffer *cmd) { (void)cmd; return NULL; }
+static unsigned clears;
+static bool rd_render_add_clear(struct rd_command_buffer *cmd, struct rd_render *render,
+   VkRect2D rect, int color, VkImageAspectFlags aspects, VkClearValue value, uint32_t first, uint32_t count)
+{
+   (void)cmd; (void)render; (void)rect; (void)color; (void)aspects; (void)value; (void)first; (void)count;
+   clears++;
+   return true;
+}
+/* The recorder tests below use R8_UNORM images with all required features. */
+static unsigned rd_format_type(VkFormat format) { assert(format == VK_FORMAT_R8_UNORM); return 0; }
+static VkFormatFeatureFlags rd_meta_format_features(struct rd_command_buffer *cmd, const struct rd_image *image)
+{
+   (void)cmd;
+   assert(image->vk.format == VK_FORMAT_R8_UNORM);
+   return VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+}
+#include "render_bounds_under_test.h"
+
+static void test_render_bounds(void)
+{
+   struct rd_render render = { .layers = 2, .color_count = 2, .area = {{4, 3}, {12, 8}} };
+   struct rd_command_buffer cmd = { .render = &render };
+   VkCommandBuffer handle = RD_TEST_HANDLE(VkCommandBuffer, &cmd);
+   VkClearAttachment color = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .colorAttachment = 1 };
+   VkClearRect rect = {render.area, 1, 1};
+   struct vk_image_view view = { .extent = {16,11,1}, .layer_count = 2 };
+   assert(rd_render_view_fits(&view, render.area, 2));
+   assert(!rd_render_view_fits(&view, render.area, 3));
+   view.extent.width--;
+   assert(!rd_render_view_fits(&view, render.area, 2));
+   rd_CmdClearAttachments(handle, 1, &color, 1, &rect);
+   assert(clears == 1 && cmd.vk.error == VK_SUCCESS);
+   color.colorAttachment = render.color_count;
+   rd_CmdClearAttachments(handle, 1, &color, 1, &rect);
+   assert(clears == 1 && cmd.vk.error != VK_SUCCESS);
+   color.colorAttachment = 0;
+   assert(!rd_clear_rect_fits(&render, rect.rect, 1, 2));
+   assert(!rd_area_fits((VkRect2D){{1,1}, {UINT32_MAX,1}}, 16, 16));
+   render.continued = true;
+   cmd.inherit_color_count = 1;
+   cmd.vk.error = VK_SUCCESS;
+   rd_CmdClearAttachments(handle, 1, &color, 1, &rect);
+   assert(clears == 2 && cmd.vk.error == VK_SUCCESS);
+
+   struct vk_image image = { .extent = {32,16,1}, .aspects = VK_IMAGE_ASPECT_COLOR_BIT,
+                             .mip_levels = 3, .array_layers = 4 };
+   VkImageSubresourceLayers sub = {VK_IMAGE_ASPECT_COLOR_BIT, 2, 1, VK_REMAINING_ARRAY_LAYERS};
+   VkExtent3D extent;
+   uint32_t layers;
+   assert(rd_meta_subresource(&image, &sub, &layers, &extent));
+   assert(layers == 3 && extent.width == 8 && extent.height == 4);
+   assert(rd_offset_fits(extent, (VkOffset3D){8,4,1})); /* far endpoint of a flipped blit */
+   assert(!rd_offset_fits(extent, (VkOffset3D){-1,0,0}));
+   assert(rd_resolve_box_fits(extent, (VkOffset3D){4,3,0}, (VkExtent3D){4,1,1}));
+   assert(!rd_resolve_box_fits(extent, (VkOffset3D){4,3,0}, (VkExtent3D){5,1,1}));
+   sub.layerCount = 4;
+   assert(!rd_meta_subresource(&image, &sub, &layers, &extent));
+   sub.layerCount = 1; sub.mipLevel = image.mip_levels;
+   assert(!rd_meta_subresource(&image, &sub, &layers, &extent));
+}
+
+static void test_meta_regions(void)
+{
+   struct rd_image src = { .vk = {.format = VK_FORMAT_R8_UNORM, .aspects = VK_IMAGE_ASPECT_COLOR_BIT,
+      .extent = {32,16,1}, .array_layers = 4, .mip_levels = 3, .samples = VK_SAMPLE_COUNT_1_BIT,
+      .image_type = VK_IMAGE_TYPE_2D, .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT} };
+   struct rd_image dst = src;
+   dst.vk.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+   VkImageBlit2 region = { .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 2, VK_REMAINING_ARRAY_LAYERS},
+      .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 2, 0, 2},
+      .srcOffsets = {{16,8,0}, {0,0,1}}, .dstOffsets = {{0,0,0}, {8,4,1}} };
+   VkBlitImageInfo2 info = { .srcImage = RD_TEST_HANDLE(VkImage, &src), .dstImage = RD_TEST_HANDLE(VkImage, &dst),
+      .srcImageLayout = VK_IMAGE_LAYOUT_GENERAL, .dstImageLayout = VK_IMAGE_LAYOUT_GENERAL,
+      .filter = VK_FILTER_LINEAR, .regionCount = 1, .pRegions = &region };
+   struct rd_command_buffer cmd = {0};
+   VkCommandBuffer handle = RD_TEST_HANDLE(VkCommandBuffer, &cmd);
+   rd_CmdBlitImage2(handle, &info);
+   assert(cmd.vk.error == VK_SUCCESS && cmd.recorded_count == 1 && cmd.recorded[0].blit.layers == 2);
+   assert(cmd.recorded[0].blit.src_offsets[0][0] == 16 && cmd.recorded[0].blit.src_offsets[1][0] == 0);
+   region.dstSubresource.layerCount = 1;
+   rd_CmdBlitImage2(handle, &info);
+   assert(cmd.vk.error != VK_SUCCESS && cmd.recorded_count == 1);
+
+   cmd = (struct rd_command_buffer){0};
+   src.vk.samples = VK_SAMPLE_COUNT_4_BIT; src.vk.mip_levels = 1;
+   dst.vk.image_type = VK_IMAGE_TYPE_3D; dst.vk.extent.depth = 4; dst.vk.array_layers = 1;
+   VkImageResolve2 rr = { .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 3, 1},
+      .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1}, .dstOffset = {4,2,1}, .extent = {12,6,1} };
+   VkResolveImageInfo2 ri = { .srcImage = info.srcImage, .dstImage = info.dstImage,
+      .srcImageLayout = info.srcImageLayout, .dstImageLayout = info.dstImageLayout, .regionCount = 1, .pRegions = &rr };
+   rd_CmdResolveImage2(handle, &ri);
+   assert(cmd.vk.error == VK_SUCCESS && cmd.recorded_count == 1 && cmd.recorded[0].blit.dst_offsets[1][2] == 2);
+   rr.dstOffset.z++;
+   rd_CmdResolveImage2(handle, &ri);
+   assert(cmd.vk.error != VK_SUCCESS && cmd.recorded_count == 1);
+   rr.dstOffset.z--; src.vk.samples = VK_SAMPLE_COUNT_1_BIT; cmd.vk.error = VK_SUCCESS;
+   rd_CmdResolveImage2(handle, &ri);
+   assert(cmd.vk.error != VK_SUCCESS && cmd.recorded_count == 1);
+}
+
+struct rd_query_command { struct rd_query_pool *pool; uint32_t first, count; VkPipelineStageFlags2 stage; };
+#define util_bitcount(v) ((unsigned)__builtin_popcount(v))
+#define util_dynarray_begin(a) ((a)->data)
+#define util_dynarray_element(a, type, i) ((type *)(a)->data + (i))
+#define util_dynarray_init(a, ctx) (*(a) = (struct util_dynarray){0})
+#define util_dynarray_fini(a) free((a)->data)
+static bool rd_render_query(struct rd_command_buffer *cmd, struct rd_query_pool *pool, uint32_t query, bool end)
+{
+   struct rd_render_query op = { .pool = pool, .query = query, .end = end,
+      .draw_index = util_dynarray_num_elements(&cmd->render->draws, struct rd_draw) };
+   return rd_render_append_query(&cmd->render->queries, &op);
+}
+static struct rd_query_command *rd_record_query(struct rd_command_buffer *cmd, enum rd_command_type type,
+   struct rd_query_pool *pool, uint32_t first, uint32_t count)
+{
+   (void)cmd; (void)type; (void)pool; (void)first; (void)count;
+   abort(); /* In-render timestamps must travel with their draws. */
+}
+static unsigned sequence;
+static VkResult rd_execute_render_pass(struct rd_device *dev, const struct rd_render *part,
+                                       struct rd_submit_window *window)
+{
+   (void)dev;
+   assert(!window && !part->has_timestamp && part->view_mask == 5);
+   assert(util_dynarray_num_elements(&part->draws, struct rd_draw) == 1);
+   if (sequence == 0) {
+      assert(part->color[0].store == VK_ATTACHMENT_STORE_OP_STORE && !part->color[0].resolve);
+   } else {
+      assert(sequence == 2 && part->color[0].load == VK_ATTACHMENT_LOAD_OP_LOAD && part->color[0].resolve);
+      assert(part->queries.size == sizeof(struct rd_render_query));
+      assert(((struct rd_render_query *)part->queries.data)->draw_index == 0);
+   }
+   sequence++;
+   return VK_SUCCESS;
+}
+static VkResult rd_execute_query(struct rd_device *dev, enum rd_command_type type, const struct rd_query_command *stamp)
+{
+   (void)dev;
+   assert(sequence++ == 1 && type == RD_CMD_QUERY_TIMESTAMP && stamp->first == 2 && stamp->count == 2);
+   return VK_SUCCESS;
+}
+#include "render_timestamps_under_test.h"
+static void test_render_timestamps(void)
+{
+   struct rd_draw draws[2] = {0};
+   struct rd_render render = { .view_mask = 5, .color_count = 1, .has_timestamp = true,
+      .draws = {draws, sizeof(draws[0]), sizeof(draws)}, .color[0].resolve = &render };
+   struct rd_command_buffer cmd = { .render = &render };
+   struct rd_query_pool timestamps = { .vk = {VK_QUERY_TYPE_TIMESTAMP, 4} }, occ = {0};
+   VkQueryPool pool = RD_TEST_HANDLE(VkQueryPool, &timestamps);
+   VkCommandBuffer handle = RD_TEST_HANDLE(VkCommandBuffer, &cmd);
+   rd_CmdWriteTimestamp2(handle, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, 3);
+   assert(cmd.vk.error != VK_SUCCESS && !render.queries.size);
+   cmd.vk.error = VK_SUCCESS;
+   rd_CmdWriteTimestamp2(handle, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, 2);
+   assert(cmd.vk.error == VK_SUCCESS && render.queries.size == sizeof(struct rd_render_query));
+   assert(rd_render_query(&cmd, &occ, 0, false));
+   render.draws.size = sizeof(draws);
+   assert(rd_execute_render(NULL, &render, NULL) == VK_SUCCESS && sequence == 3);
+   free(render.queries.data);
+}
 #undef rd_set_error
 
 static void test_clear_ds_recording(void)
@@ -1797,6 +1967,7 @@ int main(void)
    test_ycbcr_formats(); test_descriptor_ycbcr_conversion();
    test_ycbcr_sampler_slots(); test_ycbcr_texture_packets(); test_gmem_input_packet(); test_gmem_subpasses();
    test_clear_ds_recording();
+   test_render_bounds(); test_meta_regions(); test_render_timestamps();
    test_query_range(); test_vertex_input(); test_push_constants();
    test_fence_export(); test_sync_policy(); test_compute_tail_batch(); test_sync_waits();
    test_dispatch_preflight(); test_draw_descriptor_cache_enabled();

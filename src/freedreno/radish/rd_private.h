@@ -362,7 +362,7 @@ struct rd_render {
    struct rd_render_attachment color[RD_MAX_RTS], depth, stencil;
    /* draws of a secondary command buffer recorded inside a render pass */
    bool continued;
-   bool trailing_barrier, load_clear_pending;
+   bool trailing_barrier, load_clear_pending, has_timestamp;
    struct util_dynarray draws;
    struct util_dynarray queries; /* struct rd_render_query */
    struct rd_descriptor_block *descriptor_blocks;
@@ -441,7 +441,7 @@ struct rd_command_buffer {
    struct rd_pipeline *gfx_pipeline;
    struct rd_render *render;
    bool render_continue;
-   uint32_t inherit_view_mask;
+   uint32_t inherit_view_mask, inherit_color_count;
    struct rd_query_pool *occlusion_pool;
    uint32_t occlusion_query;
    /* bound descriptor sets: [0] compute, [1] graphics */

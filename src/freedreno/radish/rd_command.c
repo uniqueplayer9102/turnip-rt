@@ -1,6 +1,7 @@
 #include "rd_private.h"
 #include "vk_util.h"
 #include "vk_format.h"
+#include "vk_render_pass.h"
 
 static void
 rd_command_reset(struct vk_command_buffer *base, VkCommandBufferResetFlags flags)
@@ -85,11 +86,14 @@ rd_BeginCommandBuffer(VkCommandBuffer handle, const VkCommandBufferBeginInfo *in
    command->render_continue = command->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
       (info->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT);
    command->inherit_view_mask = 0;
+   command->inherit_color_count = 0;
    if (command->render_continue && info->pInheritanceInfo) {
       const VkCommandBufferInheritanceRenderingInfo *rendering =
-         vk_find_struct_const(info->pInheritanceInfo->pNext, COMMAND_BUFFER_INHERITANCE_RENDERING_INFO);
-      if (rendering)
+         vk_get_command_buffer_inheritance_rendering_info(command->vk.level, info);
+      if (rendering) {
          command->inherit_view_mask = rendering->viewMask;
+         command->inherit_color_count = rendering->colorAttachmentCount;
+      }
    }
    return VK_SUCCESS;
 }
@@ -107,6 +111,10 @@ rd_CmdBindPipeline(VkCommandBuffer handle, VkPipelineBindPoint bind_point,
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    struct rd_pipeline *bound = rd_pipeline_from_handle(pipeline);
+   if (!bound) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS && bound->gfx) {
       if (command->gfx_pipeline != bound)
          rd_invalidate_draw_descriptor_cache(command);

@@ -1049,6 +1049,8 @@ rd_async_queue_submit_supported(struct rd_device *device, struct vk_queue_submit
          if (recorded->type == RD_CMD_IMAGE_COPY &&
              rd_image_copy_gpu_supported(device, &recorded->image_transfer, small_copies))
             continue;
+         if (recorded->type == RD_CMD_RENDER && recorded->render->has_timestamp)
+            return false;
          if (recorded->type == RD_CMD_RENDER && rd_render_query_before_work(recorded->render) &&
              (submit->wait_count || device->submit_in_fence_fd >= 0)) {
             if (debug)
@@ -3017,7 +3019,7 @@ rd_queue_submit(struct vk_queue *queue, struct vk_queue_submit *submit)
           * flush and starts with UCHE invalidate + WFI, and same-pipe
           * submits execute in order; CPU-side ops below still drain */
          bool can_defer = !profile &&
-            (recorded->type == RD_CMD_RENDER ||
+            ((recorded->type == RD_CMD_RENDER && !recorded->render->has_timestamp) ||
              recorded->type == RD_CMD_BARRIER ||
              (recorded->type >= RD_CMD_COPY && recorded->type <= RD_CMD_UPDATE &&
               rd_transfer_gpu_supported(recorded->type, &recorded->transfer)) ||

@@ -15,9 +15,11 @@ def main():
     source = (args.source or tests.parent / 'radish/rd_graphics.c').read_text()
     function = source[source.index('static bool\nrd_gmem_tile_has_draws('):
                       source.index('\nstatic void\nrd_gmem_emit_msaa_once(')]
+    layout = source[source.index('struct rd_gmem_layout {'):
+                    source.index('/* Runtime gate for the GMEM path.')]
     with tempfile.TemporaryDirectory(prefix='radish-gmem-damage-test-') as directory:
         directory = Path(directory)
-        (directory / 'gmem_damage_under_test.h').write_text(function + '\n')
+        (directory / 'gmem_damage_under_test.h').write_text(layout + function + '\n')
         binary = directory / 'test'
         subprocess.run([*shlex.split(args.cc), '-Wall', '-Wextra', '-Werror', '-O2',
                         '-I', str(directory), '-o', str(binary),
