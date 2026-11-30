@@ -9,6 +9,7 @@
 
 struct rd_resource_lower {
    bool fragment;
+   bool vertex;
    rd_nir_resource_resolver resolve;
    void *data;
    struct rd_nir_resource_usage *usage;
@@ -46,7 +47,8 @@ rd_mark_resource(struct rd_resource_lower *state,
                  const struct rd_nir_resource_binding *entry, uint32_t element,
                  uint32_t base, uint32_t *mask, uint32_t *count)
 {
-   if (base >= 16 || element >= 16 - base || entry->descriptor_slot >= 64 ||
+   uint32_t limit = entry->type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT ? 20 : 16;
+   if (base >= limit || element >= limit - base || entry->descriptor_slot >= 64 ||
        element >= 64 - entry->descriptor_slot)
       return false;
    *mask |= 1u << (base + element);
@@ -519,18 +521,40 @@ rd_lower_resource(nir_builder *b, nir_instr *instr, void *data)
    }
    if (dim == GLSL_SAMPLER_DIM_BUF)
       state->image_buffers |= 1u << (entry->image_slot + element);
+   uint32_t image_bit = 1u << (entry->image_slot + element);
+   bool write = intr->intrinsic == nir_intrinsic_image_deref_store ||
+                intr->intrinsic == nir_intrinsic_image_deref_atomic ||
+                intr->intrinsic == nir_intrinsic_image_deref_atomic_swap;
+   if (write)
+      state->usage->image_writes |= image_bit;
+   /* There is no verified vertex IBO state on a5xx. Ordinary 2D reads
+    * can instead use ir3's ISAM path and the existing VS texture block.
+    * Coherent/volatile/atomic access cannot use that cache safely. Other
+    * dimensions need descriptor/coordinate handling not validated here. */
+   if (state->vertex &&
+       (intr->intrinsic == nir_intrinsic_image_deref_size ||
+        dim != GLSL_SAMPLER_DIM_2D || nir_intrinsic_image_array(intr) ||
+        (access && (nir_intrinsic_access(intr) &
+                    (ACCESS_COHERENT | ACCESS_VOLATILE | ACCESS_ATOMIC)))))
+      state->usage->image_unsupported_vertex |= image_bit;
    b->cursor = nir_before_instr(instr);
    if (intr->intrinsic == nir_intrinsic_image_deref_samples) {
       nir_def_replace(&intr->def, nir_imm_intN_t(b, 1, intr->def.bit_size));
       return true;
    }
-   if (access)
+   if (access && state->vertex && !write)
+      nir_intrinsic_set_access(intr, nir_intrinsic_access(intr) | ACCESS_CAN_REORDER);
+   else if (access)
       nir_intrinsic_set_access(intr,
          (nir_intrinsic_access(intr) & ~ACCESS_CAN_REORDER) | ACCESS_COHERENT);
    nir_rewrite_image_intrinsic(intr, nir_imm_int(b, entry->image_slot + element),
                                nir_image_intrinsic_type_default);
-   rd_lower_raw_storage(b, intr);
-   rd_lower_snorm_storage(b, intr);
+   /* ISAM performs the texture format conversion itself. Raw conversions
+    * below are for LDIB/STIB and must not be applied to vertex ISAM reads. */
+   if (!state->vertex) {
+      rd_lower_raw_storage(b, intr);
+      rd_lower_snorm_storage(b, intr);
+   }
    return true;
 }
 
@@ -587,6 +611,7 @@ rd_nir_lower_compute_resources(nir_shader *shader,
    memset(usage, 0, sizeof(*usage));
    struct rd_resource_lower state = {
       .fragment = shader->info.stage == MESA_SHADER_FRAGMENT,
+      .vertex = shader->info.stage == MESA_SHADER_VERTEX,
       .resolve = resolve, .data = data, .usage = usage,
    };
    nir_shader_intrinsics_pass(shader, rd_lower_atomic_image_access,
@@ -618,7 +643,7 @@ rd_nir_lower_compute_resources(nir_shader *shader,
    BITSET_ZERO(shader->info.images_used);
    BITSET_ZERO(shader->info.image_buffers);
    BITSET_ZERO(shader->info.msaa_images);
-   for (uint32_t i = 0; i < 16; i++) {
+   for (uint32_t i = 0; i < 20; i++) {
       if (usage->textures & (1u << i))
          BITSET_SET(shader->info.textures_used, i);
       if (state.textures_by_txf & (1u << i))

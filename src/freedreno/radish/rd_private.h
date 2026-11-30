@@ -7,6 +7,7 @@
 #include "rd_image.h"
 #include "rd_nir_resources.h"
 #include "rd_sampling.h"
+#include "rd_subgroup.h"
 #include "vk_device.h"
 #include "vk_device_memory.h"
 #include "vk_drm_syncobj.h"
@@ -257,8 +258,8 @@ struct rd_pipeline {
    struct rd_nir_resource_binding resources[RD_MAX_ACTIVE_RESOURCES];
    uint32_t resource_count;
    struct rd_nir_resource_usage resource_usage;
-   uint32_t texture_descriptors[16], sampler_descriptors[16], image_descriptors[16];
-   uint8_t texture_planes[16];
+   uint32_t texture_descriptors[20], sampler_descriptors[16], image_descriptors[16];
+   uint8_t texture_planes[20];
    uint32_t buffer_count, buffer_descriptors[32];
 };
 struct rd_dispatch_record {

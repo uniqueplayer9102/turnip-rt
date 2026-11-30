@@ -31,6 +31,7 @@ struct rd_nir_resource_binding {
 struct rd_nir_resource_usage {
    uint64_t descriptors;
    uint32_t textures, samplers, images, texture_count, sampler_count, image_count;
+   uint32_t image_writes, image_unsupported_vertex;
 };
 struct rd_pipeline {
    uint32_t descriptor_count;
@@ -40,8 +41,8 @@ struct rd_pipeline {
    rd_nir_resource_binding resources[64];
    uint32_t resource_count;
    rd_nir_resource_usage resource_usage;
-   uint32_t texture_descriptors[16], sampler_descriptors[16], image_descriptors[16];
-   uint8_t texture_planes[16];
+   uint32_t texture_descriptors[20], sampler_descriptors[16], image_descriptors[16];
+   uint8_t texture_planes[20];
    uint32_t buffer_count, buffer_descriptors[32];
 };
 struct ir3_ibo_mapping { uint32_t num_tex, tex_base; uint8_t tex_to_image[32]; };
@@ -155,6 +156,23 @@ int main()
    assert(valid(good));
    bad = good; bad.image_descriptors[0] = UINT32_MAX; assert(!valid(bad));
    bad = good; bad.resources[0].image_slot = 16; assert(!valid(bad));
+   assert(resource_metadata_valid(&good, &layout, VK_SHADER_STAGE_VERTEX_BIT));
+   bad = good; bad.resource_usage.image_writes = 1;
+   assert(!resource_metadata_valid(&bad, &layout, VK_SHADER_STAGE_VERTEX_BIT));
+   bad = good; bad.resource_usage.image_unsupported_vertex = 1;
+   assert(!resource_metadata_valid(&bad, &layout, VK_SHADER_STAGE_VERTEX_BIT));
+   bad = good; bad.resource_usage.image_writes = 2; assert(!valid(bad));
+
+   setup(good, set, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT);
+   good.resources[0].texture_slot = 16;
+   good.resource_usage.texture_count = 17;
+   good.resource_usage.textures = 1u << 16;
+   assert(resource_metadata_valid(&good, &layout, VK_SHADER_STAGE_FRAGMENT_BIT));
+   assert(!valid(good));
+   bad = good; bad.resources[0].texture_slot = 20;
+   assert(!resource_metadata_valid(&bad, &layout, VK_SHADER_STAGE_FRAGMENT_BIT));
+   bad = good; bad.resources[0].texture_slot = 15;
+   assert(!resource_metadata_valid(&bad, &layout, VK_SHADER_STAGE_FRAGMENT_BIT));
 
    setup(good, set, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
    ir3_shader_variant variant = {}; variant.num_ssbos = 1;
@@ -163,6 +181,7 @@ int main()
    variant.image_mapping.num_tex = 1;
    variant.image_mapping.tex_to_image[0] = UAV_SSBO;
    assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_VERTEX_BIT));
    variant.image_mapping.tex_to_image[0] = UAV_SSBO | 1;
    assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
    variant.image_mapping.tex_to_image[0] = 0;

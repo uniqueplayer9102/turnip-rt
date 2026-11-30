@@ -352,6 +352,9 @@ rd_gfx_compile(struct rd_device *device, struct rd_pipeline *pipeline,
     * metadata. Compile afresh rather than trust a cache without that field. */
    if (debug_get_option_local_read_prototype())
       cache = VK_NULL_HANDLE;
+   if (!rd_subgroup_stage_valid(stage, device->vk.enabled_features.subgroupSizeControl,
+                                device->vk.enabled_features.computeFullSubgroups))
+      return VK_ERROR_FEATURE_NOT_PRESENT;
    bool cached = rd_pipeline_cache_restore(device, shader->res, cache, stage, flags);
    if (debug_get_bool_option("RADISH_GFX_CACHE_DEBUG", false))
       fprintf(stderr, "RADISH_GFX_CACHE stage=%u enabled=%u hit=%u\n",
@@ -425,7 +428,8 @@ rd_gfx_compile(struct rd_device *device, struct rd_pipeline *pipeline,
    bool fragment = nir->info.stage == MESA_SHADER_FRAGMENT;
    if (!buffers || !rd_nir_lower_buffer_accesses(nir, device->vk.enabled_features.robustBufferAccess,
                                                  !fragment) ||
-       (!fragment && shader->res->resource_usage.image_count) ||
+       (!fragment && (shader->res->resource_usage.image_writes ||
+                      shader->res->resource_usage.image_unsupported_vertex)) ||
        shader->res->buffer_count > RD_GFX_MAX_BUFFERS) {
       if (debug_get_bool_option("RADISH_DEBUG_ERRORS", false)) {
          fprintf(stderr, "radish: %s shader refused: resources %d buffers %d images %u buffer count %u\n",
@@ -790,6 +794,27 @@ static bool rd_render_add_clear(struct rd_command_buffer *command, struct rd_ren
                                 VkRect2D rect, int color, VkImageAspectFlags aspects,
                                 VkClearValue value, uint32_t layer_first, uint32_t layer_count);
 
+static bool
+rd_local_read_format_pair_valid(VkFormat producer, VkFormat consumer, bool prototype)
+{
+   /* The input descriptor is still emitted as FP16 RGBA. Only broaden the
+    * output: rd_format.c maps both UNORM targets to R8G8B8A8_UNORM, with
+    * their channel order handled by rd_gmem_emit_mrt's COLOR_SWAP. Both
+    * use the existing four-byte GMEM allocation and resolve path. */
+   return producer == VK_FORMAT_R16G16B16A16_SFLOAT &&
+      (consumer == VK_FORMAT_B8G8R8A8_UNORM ||
+       (prototype && consumer == VK_FORMAT_R8G8B8A8_UNORM));
+}
+
+static bool
+rd_local_read_draw_count_valid(unsigned producer, unsigned consumer, bool prototype)
+{
+   /* Replay the entire producer IB, not independently culled draw segments:
+    * later draws may depend on cached program state from earlier draws.
+    * Keep a bounded stack allocation and the legacy limit when disabled. */
+   return producer && producer <= (prototype ? 64 : 16) && consumer == 1;
+}
+
 static void
 rd_gmem_tag_subpass(struct rd_render *render, const struct vk_command_buffer *cmd)
 {
@@ -804,8 +829,9 @@ rd_gmem_tag_subpass(struct rd_render *render, const struct vk_command_buffer *cm
    uint32_t a = src->color_attachments[0].attachment;
    uint32_t b = dst->color_attachments[0].attachment;
    if (a >= 2 || b >= 2 || a == b || dst->input_attachments[0].attachment != a ||
-       pass->attachments[a].format != VK_FORMAT_R16G16B16A16_SFLOAT ||
-       pass->attachments[b].format != VK_FORMAT_B8G8R8A8_UNORM ||
+        !rd_local_read_format_pair_valid(pass->attachments[a].format,
+                                        pass->attachments[b].format,
+                                        debug_get_option_local_read_prototype()) ||
        &render->color[0].view->vk != cmd->attachments[cmd->subpass_idx ? b : a].image_view)
       return;
 
@@ -2622,7 +2648,8 @@ rd_gfx_draw(struct fd_ringbuffer *ring, struct rd_device *device,
    if (fres->buffer_count || fres->resource_usage.image_count)
       rd_emit_stage_ibos(device, ring, fres, gfx->fs.v, draw->descriptors[1]);
    OUT_PKT4(ring, REG_A5XX_TPL1_VS_TEX_COUNT, 1);
-   OUT_RING(ring, MAX2(vres->resource_usage.texture_count, vres->resource_usage.sampler_count));
+   OUT_RING(ring, MAX2(MAX2(vres->resource_usage.texture_count, vres->resource_usage.sampler_count),
+                      gfx->vs.v->image_mapping.tex_base + gfx->vs.v->image_mapping.num_tex));
    OUT_PKT4(ring, REG_A5XX_TPL1_FS_TEX_COUNT, 1);
    OUT_RING(ring, MAX2(fres->resource_usage.texture_count, fres->resource_usage.sampler_count));
    OUT_PKT4(ring, REG_A5XX_TPL1_CS_TEX_COUNT, 1);
@@ -4183,7 +4210,8 @@ VkResult
 rd_try_gmem_fp16_subpasses(struct rd_device *device, const struct rd_render *src,
                            const struct rd_render *dst, struct rd_submit_window *window)
 {
-   enum { MAX_DRAWS = 16 };
+   enum { MAX_DRAWS = 64 };
+   const bool prototype = debug_get_option_local_read_prototype();
    assert(src->gmem_subpass_role == RD_GMEM_SUBPASS_PRODUCER &&
           dst->gmem_subpass_role == RD_GMEM_SUBPASS_CONSUMER);
    unsigned draws = util_dynarray_num_elements(&src->draws, struct rd_draw);
@@ -4193,9 +4221,13 @@ rd_try_gmem_fp16_subpasses(struct rd_device *device, const struct rd_render *src
        device->gmem_size > (UINT64_C(1) << 49) - device->gmem_base ||
        fd_device_version(device->fd) < FD_VERSION_SOFTPIN ||
        !device->info.gmem_align_w || !device->info.gmem_align_h ||
-       !draws || draws > MAX_DRAWS || util_dynarray_num_elements(&dst->draws, struct rd_draw) != 1 ||
-       !rd_gmem_fp16_view(src, VK_FORMAT_R16G16B16A16_SFLOAT) ||
-       !rd_gmem_fp16_view(dst, VK_FORMAT_B8G8R8A8_UNORM) ||
+        !rd_local_read_draw_count_valid(draws,
+           util_dynarray_num_elements(&dst->draws, struct rd_draw), prototype) ||
+        !rd_gmem_fp16_view(src, VK_FORMAT_R16G16B16A16_SFLOAT) ||
+        !dst->color[0].view ||
+        !rd_local_read_format_pair_valid(VK_FORMAT_R16G16B16A16_SFLOAT,
+                                        dst->color[0].view->vk.format, prototype) ||
+        !rd_gmem_fp16_view(dst, dst->color[0].view->vk.format) ||
        rd_render_needs_query_accounting(device, src) || rd_render_needs_query_accounting(device, dst))
       return VK_NOT_READY;
 
@@ -4260,10 +4292,16 @@ rd_try_gmem_fp16_subpasses(struct rd_device *device, const struct rd_render *src
    struct rd_gmem_draw_seg src_bounds[MAX_DRAWS], dst_bounds;
    unsigned nr = 0;
    struct rd_gfx_program_cache cache = {0};
+   const struct rd_draw *previous = NULL;
    util_dynarray_foreach(&src->draws, struct rd_draw, draw) {
-      if (draw->vertex_count && draw->instance_count &&
-          rd_gfx_draw(produce, device, src, draw, &cache, true, UINT32_MAX))
+      if (!draw->vertex_count || !draw->instance_count)
+         continue;
+      if (prototype && previous && rd_gmem_draw_needs_idle(previous, draw))
+         OUT_WFI5(produce);
+      if (rd_gfx_draw(produce, device, src, draw, &cache, true, UINT32_MAX)) {
          rd_gmem_draw_bounds(src, draw, &src_bounds[nr++]);
+         previous = draw;
+      }
    }
    if (!rd_gfx_draw(consume, device, dst, convert, NULL, true, slot)) {
       result = VK_NOT_READY;

@@ -16,7 +16,7 @@ static constexpr size_t meta_a = offsetof(rd_pipeline, descriptor_count);
 static constexpr size_t meta_a_size = offsetof(rd_pipeline, sampling_nir) - meta_a;
 static constexpr size_t meta_b = offsetof(rd_pipeline, sampling_mask);
 static constexpr size_t meta_b_size = sizeof(rd_pipeline) - meta_b;
-static constexpr uint32_t cache_version = 5;
+static constexpr uint32_t cache_version = 7;
 static constexpr size_t cache_max_entry = 64 * 1024 * 1024;
 struct rd_cache_object {
    vk_pipeline_cache_object base;
@@ -124,7 +124,7 @@ static bool resource_metadata_valid(const rd_pipeline *saved,
    const rd_nir_resource_usage *usage = &saved->resource_usage;
    if (!layout || layout->set_count > RD_MAX_SETS || count > RD_MAX_ACTIVE_RESOURCES ||
        saved->descriptor_count != count || saved->buffer_count > 32 ||
-       usage->texture_count > 16 || usage->sampler_count > 16 || usage->image_count > 16 ||
+       usage->texture_count > 20 || usage->sampler_count > 16 || usage->image_count > 16 ||
        saved->buffer_count + usage->image_count > 32 ||
        saved->sampling_mask || saved->sampling_buffer ||
        (stage != VK_SHADER_STAGE_COMPUTE_BIT && saved->buffer_count > RD_GFX_MAX_BUFFERS))
@@ -133,7 +133,10 @@ static bool resource_metadata_valid(const rd_pipeline *saved,
    if ((saved->used_descriptors | usage->descriptors) & ~descriptors ||
        usage->textures & ~((1u << usage->texture_count) - 1) ||
        usage->samplers & ~((1u << usage->sampler_count) - 1) ||
-       usage->images & ~((1u << usage->image_count) - 1))
+       usage->images & ~((1u << usage->image_count) - 1) ||
+       (usage->image_writes | usage->image_unsupported_vertex) & ~usage->images ||
+       (stage == VK_SHADER_STAGE_VERTEX_BIT &&
+        (usage->image_writes || usage->image_unsupported_vertex)))
       return false;
    const size_t boolean_offsets[] = {
       offsetof(rd_pipeline, linear_subgroups), offsetof(rd_pipeline, packed_1d_barrier),
@@ -201,7 +204,10 @@ static bool resource_metadata_valid(const rd_pipeline *saved,
       }
       if (texture) {
          uint32_t slot = resource->texture_slot;
-         if (slot >= 16 || planes > 16 - slot)
+         bool input = resource->type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+         uint32_t limit = input ? 20 : 16;
+         if ((input && (stage != VK_SHADER_STAGE_FRAGMENT_BIT || slot < 16)) ||
+             slot >= limit || planes > limit - slot)
             return false;
          for (uint32_t p = 0; p < planes; p++) {
             if (saved->texture_descriptors[slot + p] != i || saved->texture_planes[slot + p] != p ||
@@ -259,7 +265,8 @@ static bool variant_resources_valid(const rd_pipeline *saved, const ir3_shader_v
    for (uint32_t i = 0; i < mapping->num_tex; i++) {
       uint32_t resource = mapping->tex_to_image[i];
       if (resource & UAV_SSBO) {
-         if ((resource & ~UAV_SSBO) >= saved->buffer_count)
+         if (stage == VK_SHADER_STAGE_VERTEX_BIT ||
+             (resource & ~UAV_SSBO) >= saved->buffer_count)
             return false;
       } else if (resource >= saved->resource_usage.image_count) {
          return false;

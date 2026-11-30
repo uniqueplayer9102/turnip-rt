@@ -361,8 +361,8 @@ struct rd_pipeline {
    uint64_t used_descriptors;
    struct rd_nir_resource_binding resources[RD_MAX_ACTIVE_RESOURCES];
    struct rd_nir_resource_usage resource_usage;
-   uint32_t texture_descriptors[16], sampler_descriptors[16], image_descriptors[16];
-   uint8_t texture_planes[16];
+   uint32_t texture_descriptors[20], sampler_descriptors[16], image_descriptors[16];
+   uint8_t texture_planes[20];
    uint32_t buffer_descriptors[32];
 };
 struct rd_dispatch_record {
@@ -472,6 +472,8 @@ struct vk_command_buffer {
    uint32_t subpass_idx;
    struct vk_attachment_state *attachments;
 };
+static bool local_read_prototype;
+static bool debug_get_option_local_read_prototype(void) { return local_read_prototype; }
 #include "gmem_subpass_under_test.h"
 
 static void test_gmem_subpasses(void)
@@ -539,6 +541,22 @@ static void test_gmem_subpasses(void)
    src.color[0].view = &views[1];
    rd_gmem_tag_subpass(&src, &cmd);
    assert(src.gmem_subpass_role == RD_GMEM_SUBPASS_NONE);
+   src.color[0].view = &views[0];
+   attachments[1].format = VK_FORMAT_R8G8B8A8_UNORM;
+   rd_gmem_tag_subpass(&src, &cmd);
+   assert(src.gmem_subpass_role == RD_GMEM_SUBPASS_NONE);
+   local_read_prototype = true;
+   rd_gmem_tag_subpass(&src, &cmd);
+   assert(src.gmem_subpass_role == RD_GMEM_SUBPASS_PRODUCER);
+   src.gmem_subpass_role = RD_GMEM_SUBPASS_NONE;
+   deps[1].flags = 0;
+   rd_gmem_tag_subpass(&src, &cmd);
+   assert(src.gmem_subpass_role == RD_GMEM_SUBPASS_NONE);
+   deps[1].flags = VK_DEPENDENCY_BY_REGION_BIT;
+   attachments[1].format = VK_FORMAT_R8G8B8A8_SRGB;
+   rd_gmem_tag_subpass(&src, &cmd);
+   assert(src.gmem_subpass_role == RD_GMEM_SUBPASS_NONE);
+   local_read_prototype = false;
 }
 
 struct rd_command_buffer {
@@ -1264,6 +1282,36 @@ static void test_ycbcr_formats(void)
    assert(!rd_ycbcr_format_supported(VK_FORMAT_G12X4_B12X4_R12X4_3PLANE_444_UNORM_3PACK16));
    assert(!rd_ycbcr_format_supported(VK_FORMAT_G8_B8R8_2PLANE_444_UNORM));
    assert(!rd_ycbcr_format_supported(VK_FORMAT_G16_B16R16_2PLANE_444_UNORM));
+}
+
+static void test_input_attachment_slots(void)
+{
+   struct rd_set_layout set = {0};
+   struct vk_pipeline_layout layout = { .set_count = 1, .set_layouts = { &set.vk } };
+   set.binding_count = 2;
+   set.bindings[0] = (struct rd_binding) { .binding = 0, .count = 17,
+      .type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .immutable_offset = UINT32_MAX };
+   set.bindings[1] = (struct rd_binding) { .binding = 1, .count = 5, .slot = 17,
+      .type = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, .immutable_offset = UINT32_MAX };
+   for (unsigned input_first = 0; input_first < 2; input_first++) {
+      struct rd_pipeline pipeline = { .layout = &layout };
+      if (input_first)
+         assert(rd_pipeline_resource(&pipeline, 0, 1, 0)->texture_slot == 16);
+      for (unsigned i = 0; i < 16; i++)
+         assert(rd_pipeline_resource(&pipeline, 0, 0, i)->texture_slot == i);
+      assert(!rd_pipeline_resource(&pipeline, 0, 0, 16));
+      struct rd_nir_resource_usage usage = {0};
+      struct rd_resource_lower state = { .usage = &usage };
+      for (unsigned i = 0; i < 4; i++) {
+         const struct rd_nir_resource_binding *entry = rd_pipeline_resource(&pipeline, 0, 1, i);
+         assert(entry && entry->texture_slot == 16 + i);
+         assert(rd_mark_resource(&state, entry, 0, entry->texture_slot,
+                                 &usage.textures, &usage.texture_count));
+         assert(pipeline.texture_descriptors[16 + i] == entry->descriptor_slot);
+      }
+      assert(usage.texture_count == 20 && usage.textures == 0xf0000);
+      assert(!rd_pipeline_resource(&pipeline, 0, 1, 4));
+   }
 }
 
 static void test_ycbcr_sampler_slots(void)
@@ -2098,6 +2146,7 @@ int main(void)
    test_render_query_before_work(); test_drain_index(); test_submit_diag_commands();
    test_descriptor_layout_bindings(); test_descriptor_span(); test_descriptor_template_data();
    test_ycbcr_formats(); test_descriptor_ycbcr_conversion();
+   test_input_attachment_slots();
    test_ycbcr_sampler_slots(); test_ycbcr_texture_packets(); test_gmem_input_packet(); test_gmem_subpasses();
    test_clear_ds_recording();
    test_render_bounds(); test_meta_regions(); test_render_timestamps();

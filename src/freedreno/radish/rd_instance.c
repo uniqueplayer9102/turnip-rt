@@ -73,6 +73,7 @@ rd_GetPhysicalDeviceExternalSemaphorePropertiesKHR(VkPhysicalDevice handle,
 }
 
 static const struct vk_instance_extension_table rd_instance_extensions = {
+   .EXT_debug_utils = true,
    .KHR_surface = true,
    .KHR_get_surface_capabilities2 = true,
    .KHR_surface_maintenance1 = true,
@@ -109,6 +110,7 @@ static const struct vk_device_extension_table rd_device_extensions = {
    .KHR_sampler_ycbcr_conversion = true,
    .KHR_bind_memory2 = true,
    .KHR_get_memory_requirements2 = true,
+   .KHR_map_memory2 = true,
    .KHR_external_memory = true,
    .KHR_external_memory_fd = true,
    .KHR_external_semaphore = true,
@@ -123,11 +125,20 @@ static const struct vk_device_extension_table rd_device_extensions = {
    .KHR_16bit_storage = true,
    .KHR_8bit_storage = true,
    .KHR_shader_float16_int8 = true,
+   .KHR_shader_non_semantic_info = true,
+   .KHR_shader_expect_assume = true,
    .KHR_relaxed_block_layout = true,
    .EXT_physical_device_drm = true,
    .KHR_sampler_mirror_clamp_to_edge = true,
    .EXT_host_query_reset = true,
    .EXT_multi_draw = true,
+   .EXT_subgroup_size_control = true,
+   /* A5xx has raw global loads, but no global stores/atomics or tracking of
+    * descriptor-independent addressable BOs. Addresses alone are not BDA. */
+   .KHR_buffer_device_address = false,
+   /* Keep the type surface conservative while float16/int16/int64 shader
+    * arithmetic features are disabled. Storage access is not arithmetic. */
+   .KHR_shader_subgroup_extended_types = false,
 };
 
 static void
@@ -249,7 +260,11 @@ rd_try_create_physical(struct vk_instance *instance, drmDevicePtr drm,
       .vendorID = 0x5143,
       .deviceID = 506,
       .deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
-      .subgroupSize = 16,
+      .subgroupSize = RD_SUBGROUP_SIZE,
+      .minSubgroupSize = RD_SUBGROUP_SIZE,
+      .maxSubgroupSize = RD_SUBGROUP_SIZE,
+      .maxComputeWorkgroupSubgroups = RD_MAX_WORKGROUP_INVOCATIONS / RD_SUBGROUP_SIZE,
+      .requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT,
       .subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT,
       .subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT,
       .maxMemoryAllocationCount = 4096,
@@ -377,6 +392,13 @@ rd_try_create_physical(struct vk_instance *instance, drmDevicePtr drm,
    properties.maxTimelineSemaphoreValueDifference = timeline ? UINT64_MAX : 0;
    const struct vk_features features = { .pipelineStatisticsQuery = false, .robustBufferAccess = true,
       .samplerYcbcrConversion = true,
+      .shaderExpectAssume = true,
+      .subgroupSizeControl = true,
+      .computeFullSubgroups = true,
+      .bufferDeviceAddress = false,
+      .bufferDeviceAddressCaptureReplay = false,
+      .bufferDeviceAddressMultiDevice = false,
+      .shaderSubgroupExtendedTypes = false,
       /* Shared WSI signals present fences after client waits and GPU blits,
        * which guarantees resource reclamation, not physical scanout.
        */

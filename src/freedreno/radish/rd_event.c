@@ -119,12 +119,57 @@ rd_CmdWaitEvents2(VkCommandBuffer handle, uint32_t count,
                   const VkEvent *events, const VkDependencyInfo *infos)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
-   if (command->render) {
+   /* An inherited render has no local start at which to insert the waits. */
+   if (command->render_continue) {
       rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
       return;
    }
+   uint32_t render_index = UINT32_MAX;
+   if (command->render) {
+      uint32_t index = 0;
+      util_dynarray_foreach(&command->commands, struct rd_command, recorded) {
+         if (recorded->type == RD_CMD_RENDER && recorded->render == command->render)
+            render_index = index;
+         index++;
+      }
+      if (render_index == UINT32_MAX) {
+         rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
+         return;
+      }
+      /* Hoisting is safe only when the last local state change was a SET
+       * before this render. Do not guess about signals in another command
+       * buffer, or move a wait ahead of a state change inside the batch. */
+      for (uint32_t i = 0; i < count; i++) {
+         VK_FROM_HANDLE(rd_event, event, events[i]);
+         bool set_before_render = false;
+         index = 0;
+         util_dynarray_foreach(&command->commands, struct rd_command, recorded) {
+            if ((recorded->type == RD_CMD_EVENT_SET || recorded->type == RD_CMD_EVENT_RESET) &&
+                recorded->event.event == event)
+               set_before_render = recorded->type == RD_CMD_EVENT_SET && index < render_index;
+            index++;
+         }
+         if (!event || !set_before_render) {
+            rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
+            return;
+         }
+      }
+   }
    for (uint32_t i = 0; i < count; i++)
       rd_record_event(command, RD_CMD_EVENT_WAIT, events[i]);
+   if (render_index != UINT32_MAX && command->vk.record_result == VK_SUCCESS) {
+      /* Renders are aggregated at recording time. Put the CPU waits before
+       * the whole batch, not after it. Queue execution drains before events;
+       * the render then starts with the usual cache invalidate and WFI. */
+      struct rd_command *recorded = command->commands.data;
+      uint32_t total = util_dynarray_num_elements(&command->commands, struct rd_command);
+      for (uint32_t i = 0; i < count; i++) {
+         struct rd_command wait = recorded[total - count + i];
+         memmove(&recorded[render_index + i + 1], &recorded[render_index + i],
+                 (total - count - render_index) * sizeof(*recorded));
+         recorded[render_index + i] = wait;
+      }
+   }
    for (uint32_t i = 0; i < count; i++)
       rd_CmdPipelineBarrier2(handle, &infos[i]);
 }

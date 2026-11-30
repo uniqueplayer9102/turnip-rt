@@ -113,6 +113,7 @@ values; a running compositor can also be switched to bypass with a marker file
 | `RADISH_RENDER_BATCH` | `0` | `1`: combine consecutive query-free color-only renders into one GPU submit when async sync is enabled |
 | `RADISH_RENDER_BATCH_DEBUG` | `0` | log batched render groups |
 | `RADISH_GMEM_FP16_SUBPASS` | `0` | experimental: run an eligible FP16 → BGRA8 two-subpass render tile by tile and fetch the FP16 input from GMEM |
+| `RADISH_LOCAL_READ_PROTOTYPE` | `0` | experimental: with `RADISH_GMEM_FP16_SUBPASS=1`, also allow RGBA8 UNORM consumers and up to 64 producer draws; not extension support |
 | `RADISH_NO_COVERAGE_PASS` | `0` | disable the coverage pass used by some query paths |
 
 ### Transfers / copies
@@ -214,6 +215,22 @@ stores the FP16 image when later `LOAD` operations need it. Use
 `RADISH_GMEM_DUMP=1` to see `RADISH_GMEM_FP16_SUBPASS` tile and store counts.
 See the [on-device pixel tests](docs/radish-benchmark-matrix.md) before enabling it.
 
+`RADISH_LOCAL_READ_PROTOTYPE=1` additionally permits an FP16 RGBA producer to
+feed an RGBA8 UNORM consumer (as well as BGRA8 UNORM), and raises the producer
+limit from 16 to 64 recorded draws, including load-op clears. Each active tile
+replays the complete producer stream so cached program state cannot be culled
+away; state-changing draws receive idle waits. The input descriptor remains
+strictly FP16 RGBA with identity swizzle; other producer formats, sRGB/integer
+outputs, arrays, nonzero input indices/output locations, and multiple consumer
+draws are not supported. The existing two-subpass framebuffer-local dependency,
+single-layer/single-sample, no depth/stencil, no barriers/queries/indirect draws,
+no shader side effects or target feedback, and linear-view restrictions remain.
+Unsupported patterns fall back to sysmem. This flag requires
+`RADISH_GMEM_FP16_SUBPASS=1`; neither default behavior nor extension advertisement
+changes. It does not implement dynamic-rendering local-read remapping or
+suspend/resume, and `VK_KHR_dynamic_rendering_local_read` remains unadvertised.
+Adreno 506 hardware pixel validation is still required for the new cases.
+
 ## Supported extensions
 
 ```
@@ -298,12 +315,18 @@ reuse, and program cache; re-measure before quoting them for current builds.
 Some operations are rejected rather than executed with incorrect ordering or
 unsupported hardware state:
 
-- Event waits (`vkCmdWaitEvents2`) and timestamps (`vkCmdWriteTimestamp2`)
-  recorded inside dynamic rendering return `VK_ERROR_FEATURE_NOT_PRESENT`.
-  A rendering instance is aggregated into one submit-time draw batch, so these
-  operations cannot currently take effect at their recorded position.
-- Storage images are supported in fragment shaders only. Vertex, tessellation
-  and geometry stages that use them are rejected at pipeline creation.
+- Event waits inside a render are supported when each event's last local state
+  change is a set before that render in the same command buffer. These waits
+  execute before the entire aggregated render (a conservative dependency), and
+  their barriers still apply to the next recorded draw. Inherited-render waits,
+  signals from other command buffers, and waits following an in-render event
+  state change remain rejected: hoisting could otherwise precede the signal.
+  In-render timestamps remain rejected because their recorded position cannot
+  be preserved in the aggregated batch.
+- Vertex storage-image reads support ordinary, non-array 2D images via the
+  texture path. Writes/atomics, size queries, coherent or volatile reads, other
+  dimensions, and unsupported shader stages remain rejected; vertex IBO state and the
+  additional texture coordinate/descriptor cases are not yet validated.
 - Sampled array and cube-array images whose layer pitch cannot be encoded by
   the native texture descriptor are rejected at image creation.
 

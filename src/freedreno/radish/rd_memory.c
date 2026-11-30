@@ -146,6 +146,8 @@ VKAPI_ATTR VkResult VKAPI_CALL
 rd_UnmapMemory2(VkDevice handle, const VkMemoryUnmapInfo *info)
 {
    VK_FROM_HANDLE(rd_memory, memory, info->memory);
+   if (info->flags)
+      return VK_ERROR_MEMORY_MAP_FAILED;
    __sync_synchronize();
    memory->map = NULL;
    memory->map_offset = memory->map_end = 0;

@@ -18,6 +18,7 @@ struct rd_nir_resource_usage {
    uint64_t descriptors;
    uint32_t textures, samplers, images;
    uint32_t texture_count, sampler_count, image_count;
+   uint32_t image_writes, image_unsupported_vertex;
 };
 
 typedef const struct rd_nir_resource_binding *(*rd_nir_resource_resolver)(

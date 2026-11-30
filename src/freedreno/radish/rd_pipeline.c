@@ -55,8 +55,8 @@ rd_pipeline_resource(void *data, uint32_t set, uint32_t binding, uint32_t elemen
       found->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
    bool texture = found->type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
       found->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
-      found->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
-      found->type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+      found->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+   bool input = found->type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
    bool sampler = found->type == VK_DESCRIPTOR_TYPE_SAMPLER ||
       found->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
    bool image = found->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
@@ -67,13 +67,15 @@ rd_pipeline_resource(void *data, uint32_t set, uint32_t binding, uint32_t elemen
       if (immutable->has_ycbcr_conversion)
          plane_count = vk_format_get_plane_count(immutable->ycbcr_conversion.format);
    }
-   if ((!buffer && !texture && !sampler && !image) ||
+   if ((!buffer && !texture && !input && !sampler && !image) ||
        (buffer && pipeline->buffer_count >= 32))
       return NULL;
-   uint32_t textures = 0, samplers = 0, images = 0;
+   uint32_t textures = 0, inputs = 0, samplers = 0, images = 0;
    for (uint32_t i = 0; i < pipeline->resource_count; i++) {
       const struct rd_nir_resource_binding *resource = &pipeline->resources[i];
-      if (resource->texture_slot != UINT32_MAX)
+      if (resource->type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT)
+         inputs = MAX2(inputs, resource->texture_slot - 16 + 1);
+      else if (resource->texture_slot != UINT32_MAX)
          textures = MAX2(textures, resource->texture_slot + resource->plane_count);
       if (resource->sampler_slot != UINT32_MAX)
          samplers = MAX2(samplers, resource->sampler_slot + 1);
@@ -81,6 +83,7 @@ rd_pipeline_resource(void *data, uint32_t set, uint32_t binding, uint32_t elemen
          images = MAX2(images, resource->image_slot + 1);
    }
    if ((texture && (textures > 16 || plane_count > 16 - textures)) ||
+       (input && inputs >= 4) ||
        (sampler && samplers >= 16) ||
        (image && images >= 16))
       return NULL;
@@ -90,17 +93,19 @@ rd_pipeline_resource(void *data, uint32_t set, uint32_t binding, uint32_t elemen
       .descriptor_set = set, .binding = binding, .array_element = element,
       .logical_slot = found->slot + element, .descriptor_slot = slot, .type = found->type,
       .buffer_slot = buffer ? pipeline->buffer_count : UINT32_MAX,
-      .texture_slot = texture ? textures : UINT32_MAX,
+      /* Input attachments use texture descriptors, but not Vulkan's sampled
+       * image allowance. Reserve four hardware slots after sampled planes. */
+      .texture_slot = input ? 16 + inputs : texture ? textures : UINT32_MAX,
       .sampler_slot = sampler ? samplers : UINT32_MAX,
       .image_slot = image ? images : UINT32_MAX,
       .plane_count = plane_count,
    };
    if (buffer)
       pipeline->buffer_descriptors[pipeline->buffer_count++] = slot;
-   if (texture) {
+   if (texture || input) {
       for (uint32_t plane = 0; plane < plane_count; plane++) {
-         pipeline->texture_descriptors[textures + plane] = slot;
-         pipeline->texture_planes[textures + plane] = plane;
+         pipeline->texture_descriptors[resource->texture_slot + plane] = slot;
+         pipeline->texture_planes[resource->texture_slot + plane] = plane;
       }
    }
    /* rd_CreateSampler requires identical luma/chroma filters. All planes of
@@ -357,12 +362,17 @@ rd_compile_pipeline(struct rd_device *device, struct rd_pipeline *pipeline,
       pipeline->logical_local_size[i] = nir->info.workgroup_size[i];
       local_count *= nir->info.workgroup_size[i];
    }
-   if (nir->info.workgroup_size_variable || !local_count || local_count > RD_MAX_WORKGROUP_INVOCATIONS) {
+   if (nir->info.workgroup_size_variable ||
+       !rd_subgroup_workgroup_valid(stage->flags, pipeline->logical_local_size,
+                                    RD_MAX_WORKGROUP_INVOCATIONS)) {
       ralloc_free(nir);
       return rd_pipeline_unsupported(__LINE__);
    }
    pipeline->batch_local_memory = rd_batch_local_memory(nir);
-   pipeline->linear_subgroups = rd_uses_subgroups(nir);
+   /* Full API subgroups require linear packing even when subgroup builtins
+    * were optimized away. Do not change the actual hardware wave size. */
+   pipeline->linear_subgroups = rd_uses_subgroups(nir) ||
+       (stage->flags & VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT);
    bool workgroup_barrier = rd_uses_workgroup_barrier(nir);
    pipeline->packed_1d_barrier = !pipeline->linear_subgroups &&
       pipeline->logical_local_size[1] == 1 && pipeline->logical_local_size[2] == 1 &&
@@ -441,9 +451,9 @@ rd_build_nir_pipeline(struct rd_device *device, struct rd_pipeline *pipeline,
       .nir_options.a5xx_ssbo_size_consts = true,
       .nir_options.disable_optimizations = flags & VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT,
       .api_wavesize = IR3_SINGLE_ONLY,
-      .api_subgroup_size = 16,
+      .api_subgroup_size = RD_SUBGROUP_SIZE,
       .workgroup_resident_threads = (pipeline->linear_subgroups || pipeline->linear_barriers) ?
-         DIV_ROUND_UP(local_count, 16) * device->info.threadsize_base : 0,
+         DIV_ROUND_UP(local_count, RD_SUBGROUP_SIZE) * device->info.threadsize_base : 0,
       .max_compute_reg_footprint = 4096,
       .real_wavesize = rd_real_wavesize(),
       .push_consts_type = IR3_PUSH_CONSTS_PER_STAGE,
@@ -662,6 +672,9 @@ rd_CreateComputePipelines(VkDevice handle, VkPipelineCache cache, uint32_t count
    for (uint32_t i = 0; i < count; i++) {
       VK_FROM_HANDLE(vk_pipeline_layout, layout, infos[i].layout);
       if (infos[i].stage.stage != VK_SHADER_STAGE_COMPUTE_BIT ||
+          !rd_subgroup_stage_valid(&infos[i].stage,
+             device->vk.enabled_features.subgroupSizeControl,
+             device->vk.enabled_features.computeFullSubgroups) ||
           layout->set_count > RD_MAX_SETS ||
           (infos[i].flags & ~(VK_PIPELINE_CREATE_DISPATCH_BASE_BIT |
              VK_PIPELINE_CREATE_ALLOW_DERIVATIVES_BIT | VK_PIPELINE_CREATE_DERIVATIVE_BIT |
@@ -677,6 +690,14 @@ rd_CreateComputePipelines(VkDevice handle, VkPipelineCache cache, uint32_t count
       }
       pipeline->layout = vk_pipeline_layout_ref(layout);
       bool cached = rd_pipeline_cache_restore(device, pipeline, cache, &infos[i].stage, infos[i].flags);
+      /* Validate workgroup requirements on cache hits as well as fresh NIR.
+       * vk_pipeline_hash_shader_stage already hashes stage flags and size. */
+      if (cached && !rd_subgroup_workgroup_valid(infos[i].stage.flags,
+            pipeline->logical_local_size, RD_MAX_WORKGROUP_INVOCATIONS)) {
+         rd_destroy_pipeline(device, pipeline, allocator);
+         failure = VK_ERROR_FEATURE_NOT_PRESENT;
+         continue;
+      }
       VkResult result = cached ? rd_upload_pipeline(device, pipeline) :
          rd_compile_pipeline(device, pipeline, &infos[i].stage, infos[i].flags);
       if (result != VK_SUCCESS) {

@@ -817,6 +817,17 @@ rd_emit_stage_textures(struct rd_device *device, struct fd_ringbuffer *ring,
          OUT_RING(ring, words[j]);
    }
    rd_emit_sampled_textures(ring, sb, stage, descriptors, skip_slot);
+   if (sb == SB4_VS_TEX) {
+      /* Vertex storage images are read through ISAM, never the FS IBO block. */
+      const struct ir3_ibo_mapping *mapping = &stage->variant->image_mapping;
+      for (uint32_t i = 0; i < mapping->num_tex; i++) {
+         uint32_t image = mapping->tex_to_image[i];
+         assert(!(image & UAV_SSBO));
+         struct rd_resource resource;
+         if (rd_make_resource(&descriptors[stage->image_descriptors[image]], &resource, 0))
+            rd_emit_resource_texture_sb(ring, mapping->tex_base + i, &resource, sb);
+      }
+   }
 }
 
 void

@@ -69,7 +69,21 @@ def main():
         assert '.' + extension + ' = true' not in instance
     assert 'util_dynarray_append(' not in graphics
     assert re.search(r'if \(draw->rasterizer_discard\)\s*\n\s*nr = 0;', graphics)
-    assert re.search(r'rd_CmdWaitEvents2\([\s\S]{0,600}?if \(command->render\)', event)
+    event_wait = extract(event, 'rd_CmdWaitEvents2')
+    assert 'if (command->render_continue)' in event_wait
+    assert 'recorded[render_index + i] = wait;' in event_wait
+    assert event_wait.index('recorded[render_index + i] = wait;') < event_wait.index('rd_CmdPipelineBarrier2(')
+    gfx_compile = extract(graphics, 'rd_gfx_compile')
+    assert 'resource_usage.image_writes' in gfx_compile
+    assert 'resource_usage.image_unsupported_vertex' in gfx_compile
+    assert 'if (sb == SB4_VS_TEX)' in extract(resources, 'rd_emit_stage_textures')
+    barrier = extract(command, 'rd_CmdPipelineBarrier2')
+    assert 'rd_render_barrier(command);' in barrier
+    assert 'copy->barrier |= render->trailing_barrier || input;' in graphics
+    batch = extract(queue, 'rd_render_batch_count')
+    assert 'command->type != RD_CMD_RENDER' in batch
+    assert 'recorded->type >= RD_CMD_EVENT_SET && recorded->type <= RD_CMD_EVENT_WAIT' in queue
+    assert queue.index('if (!can_defer) {', queue.index('for (uint32_t i = 0; i < submit->command_buffer_count')) < queue.index('result = rd_execute_event(')
     assert 'rd_query_range(pool, query, 1)' in query[query.index('rd_CmdEndQuery('):][:400]
     assert 'rd_vertex_input_valid(info->pVertexInputState)' in graphics
     assert descriptor.count('rd_descriptor_span_valid(') >= 4
@@ -103,6 +117,7 @@ def main():
         (directory / 'gmem_subpass_roles_under_test.h').write_text(
             private[private.index('enum rd_gmem_subpass_role {'):private.index('/* One dynamic-rendering')])
         (directory / 'gmem_subpass_under_test.h').write_text(
+            extract(graphics, 'rd_local_read_format_pair_valid') +
             extract(graphics, 'rd_gmem_tag_subpass') + extract(queue, 'rd_gmem_next_subpass'))
         names = ('rd_trace_accumulate', 'rd_trace_submit_begin', 'rd_trace_submit_end',
                  'rd_trace_needs_resolve', 'rd_trace_command_begin', 'rd_trace_command_end',
@@ -149,6 +164,8 @@ def main():
         (directory / 'sampler_slots_under_test.h').write_text(
             extract(pipeline, 'rd_pipeline_resource') + extract(nir_resources, 'rd_mark_resource') +
             extract(nir_resources, 'rd_lower_texture_sampler'))
+        (directory / 'event_wait_under_test.h').write_text(
+            extract(event, 'rd_record_event') + event_wait)
         (directory / 'sampled_textures_under_test.h').write_text(''.join(
              extract(resources, name) for name in ('rd_resource_packet', 'rd_emit_resource_texture_words',
                                                     'rd_emit_resource_texture_sb', 'rd_emit_sampled_textures',
@@ -237,6 +254,28 @@ def main():
             extract(command, 'rd_descriptor_bind_noop'))
         (directory / 'local_read_pattern_under_test.h').write_text(
             extract(graphics, 'rd_local_read_pattern_valid'))
+        (directory / 'local_read_eligibility_under_test.h').write_text(''.join(
+            extract(graphics, name) for name in ('rd_local_read_format_pair_valid',
+                                                 'rd_local_read_draw_count_valid',
+                                                 'rd_local_read_pattern_valid')))
+        pair = extract(graphics, 'rd_try_gmem_fp16_subpasses')
+        assert 'const bool prototype = debug_get_option_local_read_prototype();' in pair
+        assert 'rd_local_read_draw_count_valid(draws,' in pair
+        assert 'rd_local_read_format_pair_valid(VK_FORMAT_R16G16B16A16_SFLOAT,' in pair
+        assert 'rd_gmem_fp16_view(dst, dst->color[0].view->vk.format)' in pair
+        assert 'if (prototype && previous && rd_gmem_draw_needs_idle(previous, draw))' in pair
+        assert 'rd_gmem_emit_draw_ib(ring, produce);' in pair
+        assert 'rd_gmem_emit_draw_seg(' not in pair
+        assert 'enum { MAX_DRAWS = 64 };' in pair
+        assert 'rd_gmem_fp16_subpass_enabled())' in extract(graphics, 'rd_CmdBeginRendering')
+        input_draw = extract(graphics, 'rd_gmem_fp16_draw')
+        assert 'view->format != VK_FORMAT_R16G16B16A16_SFLOAT' in input_draw
+        assert 'desc->image_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL' in input_draw
+        assert 'desc->image_layout != VK_IMAGE_LAYOUT_GENERAL' in input_draw
+        assert 'fs->local_read_input_invalid' in input_draw
+        assert 'var->data.index != 0 || glsl_type_is_array(var->type)' in extract(
+            graphics, 'rd_local_read_input_index_valid')
+        assert '.KHR_dynamic_rendering_local_read = true' not in instance
         (directory / 'push_immutable_under_test.h').write_text(
             extract(descriptor, 'rd_push_immutable_samplers'))
         bank = descriptor.index('static struct rd_descriptor_set *\nrd_push_descriptor_bank(')
@@ -246,6 +285,8 @@ def main():
         if args.include:
             includes += ['-I', str(args.include)]
         for compiler, source, standard in ((args.cc, 'radish_correctness_unit_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_local_read_eligibility_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_event_wait_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_wsi_extensions_test.c', '-std=gnu11'),
                                             (args.cc, 'radish_attachment_none_test.c', '-std=gnu11'),
                                             (args.cc, 'radish_pending_wait_test.c', '-std=gnu11'),
