@@ -1,0 +1,34 @@
+#version 450
+layout(local_size_x = 2, local_size_y = 3, local_size_z = 2) in;
+layout(set = 0, binding = 1, std430) readonly buffer Input { uvec4 grid_token; } input_data;
+layout(set = 0, binding = 2, std430) buffer Output { uint words[]; } output_data;
+shared uint exchanged[12];
+
+void main()
+{
+   // This cross-invocation exchange requires a real workgroup barrier and
+   // intentionally makes the consumer ineligible for native indirect execution.
+   exchanged[gl_LocalInvocationIndex] = input_data.grid_token.w ^ gl_LocalInvocationIndex;
+   barrier();
+   uint neighbor = exchanged[(gl_LocalInvocationIndex + 1u) % 12u];
+   uvec3 extent = gl_NumWorkGroups * gl_WorkGroupSize;
+   uint slot = gl_GlobalInvocationID.x + extent.x *
+               (gl_GlobalInvocationID.y + extent.y * gl_GlobalInvocationID.z);
+   if (slot >= 256u)
+      return;
+   uint base = 16u + slot * 14u;
+   output_data.words[base + 0] = gl_NumWorkGroups.x;
+   output_data.words[base + 1] = gl_NumWorkGroups.y;
+   output_data.words[base + 2] = gl_NumWorkGroups.z;
+   output_data.words[base + 3] = gl_WorkGroupID.x;
+   output_data.words[base + 4] = gl_WorkGroupID.y;
+   output_data.words[base + 5] = gl_WorkGroupID.z;
+   output_data.words[base + 6] = gl_GlobalInvocationID.x;
+   output_data.words[base + 7] = gl_GlobalInvocationID.y;
+   output_data.words[base + 8] = gl_GlobalInvocationID.z;
+   output_data.words[base + 9] = gl_LocalInvocationID.x;
+   output_data.words[base + 10] = gl_LocalInvocationID.y;
+   output_data.words[base + 11] = gl_LocalInvocationID.z;
+   output_data.words[base + 12] = gl_LocalInvocationIndex;
+   output_data.words[base + 13] = neighbor;
+}

@@ -160,6 +160,8 @@ values; a running compositor can also be switched to bypass with a marker file
 | `RADISH_ASYNC_QUEUE_SYNC` | `0` | pass sync-file fences to MSM instead of CPU-waiting each submit |
 | `RADISH_ASYNC_QUEUE_SYNC_DEBUG` | `0` | log async submit/skip decisions |
 | `RADISH_COMPUTE_TAIL_FENCE` | `0` | request a fence fd only on the final batch of an eligible direct compute dispatch at the end of a non-async submit |
+| `RADISH_NATIVE_INDIRECT` | `0` | experimental: execute eligible short, barrier-free SSBO indirect compute kernels without CPU argument readback; opt-in pending broader workload validation |
+| `RADISH_NATIVE_INDIRECT_DEBUG` | `0` | log native/CPU indirect selection and execution result; diagnostics only |
 | `RADISH_SUBMIT_DIAG` | `0` | per-submit CPU summary: async selection, fence outcomes, command time, and submit/wait costs |
 | `RADISH_SUBMIT_DIAG_EVERY` | `1` | log only every Nth submit when `RADISH_SUBMIT_DIAG` is on |
 | `RADISH_PENDING_KERNEL_WAIT` | `1` | where supported, sleep in the kernel until a binary fence is installed, without waiting for GPU completion; `0` uses the legacy fallback |
@@ -190,6 +192,32 @@ detailed wait lines.
 `RADISH_COMPUTE_TAIL_FENCE` requires `RADISH_BATCH_CHUNKS=8`, a softpin device,
 and importable signal syncs. It does not apply while profiling or tracing. If
 the final batch's fence cannot be used, the driver waits and signals on the CPU.
+
+`RADISH_NATIVE_INDIRECT=1` uses A5xx native indirect dispatch for short, non-looping,
+single-wave-size SSBO kernels accepted by the bounded submit window. Shared memory,
+barriers, atomics/coherent accesses, sampling, private memory and active queries
+retain the CPU-resolved chunk path. Profiling and tracing also retain that path.
+Dispatch dimensions and `gl_NumWorkGroups` are read on the GPU; only the three
+argument words are copied into padded driver-parameter storage. The new path is
+opt-in because it bypasses CPU workgroup chunking; large-grid and sustained workload
+validation remain necessary. No extension advertisement changes.
+
+Host packet/eligibility checks:
+`python3 src/freedreno/tests/radish_indirect_packet_test.py --build /path/to/host-build`.
+On the A506, select a staged ICD and run
+`python3 src/freedreno/tests/radish_indirect_test.py --glslc 'glslangValidator -V'`.
+The probe compares native off/on and async off/on, GPU-produced 3D grids,
+zero dimensions, repeated submissions, nonzero binding/argument offsets,
+final-12-byte arguments, sentinels and barrier-kernel fallback. It enables selection
+diagnostics and requires the barrier-free cases to run natively when requested.
+GPU readback checks execution correctness; host packet checks alone do not validate hardware.
+
+The focused probe passed on vince/A506 with native off/on crossed with async
+off/on: 96 checked indirect dispatches, including 24 confirmed native selections,
+with no new kernel messages. This covers the probe's small grids and zero
+dimensions, not arbitrary workloads or performance. On a phone without a GLSL
+compiler, use `--shader-directory` with host-compiled `producer.spv`, `consumer.spv`
+and `barrier.spv`.
 
 See the [on-device benchmark matrix](docs/radish-benchmark-matrix.md) for sweeps
 and diagnostics-free comparisons.

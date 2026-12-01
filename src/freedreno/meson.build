@@ -130,6 +130,11 @@ if with_radish_vk
     args : [files('tests/radish_correctness_unit_test.py'), '--include', meson.project_source_root() / 'include'],
     suite : ['freedreno', 'radish'],
   )
+  test('radish-indirect-packets',
+    prog_python,
+    args : [files('tests/radish_indirect_packet_test.py'), '--build', meson.project_build_root()],
+    suite : ['freedreno', 'radish'],
+  )
   foreach name : ['fp16_layout', 'gmem_clear', 'gmem_damage', 'multi_draw']
     test('radish-' + name,
       prog_python,

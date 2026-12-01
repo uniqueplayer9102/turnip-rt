@@ -285,9 +285,21 @@ struct rd_buffer { struct vk_buffer vk; struct rd_memory *memory; VkDeviceSize o
 #define RD_MAX_ACTIVE_RESOURCES 64
 #define RD_MAX_PUSH_CONSTANTS_SIZE 256
 #define FD_VERSION_SOFTPIN 4
+#define IR3_CONST_ALLOC_DRIVER_PARAMS 0
+#define align(v, a) (((v) + (a) - 1) & ~((a) - 1))
+struct ir3_driver_params_cs { uint32_t words[20]; };
+struct ir3_const_state {
+   struct { struct { unsigned offset_vec4; } consts[1]; } allocs;
+   unsigned num_driver_params;
+};
+struct ir3_shader_variant;
+static const struct ir3_const_state *ir3_const_state(const struct ir3_shader_variant *v);
+static bool debug_get_option_native_indirect(void) { return false; }
 struct ir3_shader_variant {
    uint32_t local_size[3], shared_size, num_ssbos, pvtmem_size, constant_data_size, halfregs;
    bool has_barrier;
+   bool need_driver_params;
+   unsigned loops, instrlen, constlen;
    struct { bool double_threadsize; uint32_t preamble_instrs_count; } info;
    struct {
       uint32_t workgroup_resident_threads;
@@ -296,6 +308,12 @@ struct ir3_shader_variant {
    struct { uint32_t num_tex; } image_mapping;
 };
 static uint32_t ir3_shader_halfregs(const struct ir3_shader_variant *v) { return v->halfregs; }
+static const struct ir3_const_state *ir3_const_state(const struct ir3_shader_variant *v)
+{
+   (void)v;
+   static const struct ir3_const_state state = {0};
+   return &state;
+}
 static unsigned fd_pipe_dev_id(const void *pipe) { return *(const unsigned *)pipe; }
 static unsigned fd_dev_gpu_id(unsigned id) { return id; }
 static unsigned fd_device_version(const void *fd) { return *(const unsigned *)fd; }
@@ -357,6 +375,7 @@ struct rd_pipeline {
    const struct vk_pipeline_layout *layout;
    const void *sampling_nir, *sampling_variants, *private_bo;
    bool batch_local_memory, linear_subgroups, linear_barriers;
+   bool packed_1d_barrier;
    uint32_t descriptor_count, resource_count, buffer_count, sampling_mask;
    uint64_t used_descriptors;
    struct rd_nir_resource_binding resources[RD_MAX_ACTIVE_RESOURCES];
@@ -368,6 +387,7 @@ struct rd_pipeline {
 struct rd_dispatch_record {
    const struct rd_pipeline *pipeline;
    struct rd_buffer *indirect;
+   VkDeviceSize indirect_offset;
    const struct rd_descriptor_set *sets[RD_MAX_SETS];
    uint32_t dynamic_offsets[RD_MAX_ACTIVE_RESOURCES];
 };

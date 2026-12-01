@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0, std430) buffer Arguments { uint words[]; } arguments;
+layout(set = 0, binding = 1, std430) readonly buffer Input { uvec4 grid_token; } input_data;
+layout(push_constant) uniform Parameters { uint argument_word; } parameters;
+
+void main()
+{
+   // Only the three VkDispatchIndirectCommand words may be written.
+   arguments.words[parameters.argument_word + 0] = input_data.grid_token.x;
+   arguments.words[parameters.argument_word + 1] = input_data.grid_token.y;
+   arguments.words[parameters.argument_word + 2] = input_data.grid_token.z;
+}

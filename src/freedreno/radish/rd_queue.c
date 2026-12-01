@@ -38,6 +38,8 @@ DEBUG_GET_ONCE_BOOL_OPTION(async_render_fence, "RADISH_ASYNC_RENDER_FENCE", true
 DEBUG_GET_ONCE_BOOL_OPTION(render_batch, "RADISH_RENDER_BATCH", false)
 DEBUG_GET_ONCE_BOOL_OPTION(render_batch_debug, "RADISH_RENDER_BATCH_DEBUG", false)
 DEBUG_GET_ONCE_BOOL_OPTION(compute_tail_fence, "RADISH_COMPUTE_TAIL_FENCE", false)
+DEBUG_GET_ONCE_BOOL_OPTION(native_indirect, "RADISH_NATIVE_INDIRECT", false)
+DEBUG_GET_ONCE_BOOL_OPTION(native_indirect_debug, "RADISH_NATIVE_INDIRECT_DEBUG", false)
 DEBUG_GET_ONCE_BOOL_OPTION(submit_timing, "RADISH_SUBMIT_TIMING", false)
 DEBUG_GET_ONCE_BOOL_OPTION(wait_timing, "RADISH_WAIT_TIMING", false)
 DEBUG_GET_ONCE_BOOL_OPTION(fence_debug, "RADISH_FENCE_DEBUG", false)
@@ -1416,6 +1418,35 @@ rd_window_pipeline(struct rd_device *device, const struct rd_pipeline *p, bool i
 }
 
 static bool
+rd_native_indirect_supported(struct rd_device *device, const struct rd_pipeline *p,
+                             const struct rd_buffer *buffer, VkDeviceSize offset)
+{
+   if (!debug_get_option_native_indirect() || device->trace ||
+       debug_get_bool_option("RADISH_PROFILE", false) ||
+       !rd_window_pipeline(device, p, false) || !buffer || !buffer->memory ||
+       !buffer->memory->bo || (offset & 3) || offset > buffer->vk.size ||
+       sizeof(VkDispatchIndirectCommand) > buffer->vk.size - offset ||
+       buffer->offset > UINT32_MAX || offset > UINT32_MAX - buffer->offset ||
+       sizeof(VkDispatchIndirectCommand) > UINT32_MAX - buffer->offset - offset)
+      return false;
+   const struct ir3_shader_variant *v = p->variant;
+   /* Native execution cannot apply the CPU's workgroup chunk budget. Keep
+    * barrier/shared-memory and looping kernels on the validated chunk path. */
+   if (v->has_barrier || v->shared_size || v->loops || v->instrlen > 32 ||
+       p->packed_1d_barrier || v->info.double_threadsize)
+      return false;
+   if (v->need_driver_params) {
+      const struct ir3_const_state *state = ir3_const_state(v);
+      unsigned base = state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+      unsigned size = align(state->num_driver_params, 16);
+      if (!size || size > sizeof(struct ir3_driver_params_cs) / 4 ||
+          (base & 3) || base > v->constlen || size > (v->constlen - base) * 4)
+         return false;
+   }
+   return true;
+}
+
+static bool
 rd_ring_backings(struct fd_ringbuffer *ring, struct fd_bo **bos, unsigned max,
                  unsigned *count, uint64_t *bytes)
 {
@@ -1687,6 +1718,117 @@ rd_emit_dispatch_chunk(struct rd_device *device, struct fd_ringbuffer *ring,
    OUT_RING(ring, grid[1]);
    OUT_RING(ring, grid[2]);
    OUT_WFI5(ring);
+}
+
+static void
+rd_emit_indirect_driver_params(struct fd_ringbuffer *ring,
+                               const struct rd_dispatch *dispatch, struct fd_bo *params_bo)
+{
+   const struct ir3_shader_variant *v = dispatch->pipeline->variant;
+   const struct ir3_const_state *state = ir3_const_state(v);
+   const struct ir3_driver_params_cs params = {
+      .work_dim = 3, .subgroup_size = 16, .subgroup_id_shift = 4,
+      .local_group_size_x = v->local_size[0],
+      .local_group_size_y = v->local_size[1],
+      .local_group_size_z = v->local_size[2],
+   };
+   STATIC_ASSERT(offsetof(struct ir3_driver_params_cs, num_work_groups_x) == 0);
+   STATIC_ASSERT(offsetof(struct ir3_driver_params_cs, num_work_groups_y) == 4);
+   STATIC_ASSERT(offsetof(struct ir3_driver_params_cs, num_work_groups_z) == 8);
+   OUT_PKT7(ring, CP_MEM_WRITE, 2 + sizeof(params) / 4);
+   OUT_RELOC(ring, params_bo, 0, 0, 0);
+   const uint32_t *words = (const uint32_t *)&params;
+   for (unsigned i = 0; i < sizeof(params) / 4; i++)
+      OUT_RING(ring, words[i]);
+   OUT_PKT7(ring, CP_WAIT_MEM_WRITES, 0);
+   /* The application supplies exactly 12 bytes, not a padded vec4. */
+   for (unsigned i = 0; i < 3; i++) {
+      OUT_PKT7(ring, CP_MEM_TO_MEM, 5);
+      OUT_RING(ring, 0);
+      OUT_RELOC(ring, params_bo, i * 4, 0, 0);
+      OUT_RELOC(ring, dispatch->indirect->memory->bo,
+         dispatch->indirect->offset + dispatch->indirect_offset + i * 4, 0, 0);
+   }
+   OUT_PKT7(ring, CP_WAIT_MEM_WRITES, 0);
+   OUT_WFI5(ring);
+   unsigned base = state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+   OUT_PKT7(ring, CP_LOAD_STATE4, 3);
+   OUT_RING(ring, CP_LOAD_STATE4_0_DST_OFF(base) |
+      CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
+      CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SHADER) |
+      CP_LOAD_STATE4_0_NUM_UNIT(align(state->num_driver_params, 16) / 4));
+   OUT_RELOC(ring, params_bo, 0, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS), 0);
+}
+
+static void
+rd_emit_indirect_dispatch(struct fd_ringbuffer *ring, const struct rd_dispatch *dispatch)
+{
+   const struct ir3_shader_variant *v = dispatch->pipeline->variant;
+   OUT_PKT4(ring, REG_A5XX_HLSQ_CS_NDRANGE_0, 7);
+   OUT_RING(ring, A5XX_HLSQ_CS_NDRANGE_0_KERNELDIM(3) |
+      A5XX_HLSQ_CS_NDRANGE_0_LOCALSIZEX(v->local_size[0] - 1) |
+      A5XX_HLSQ_CS_NDRANGE_0_LOCALSIZEY(v->local_size[1] - 1) |
+      A5XX_HLSQ_CS_NDRANGE_0_LOCALSIZEZ(v->local_size[2] - 1));
+   for (unsigned i = 0; i < 6; i++)
+      OUT_RING(ring, 0);
+   OUT_PKT4(ring, REG_A5XX_HLSQ_CS_KERNEL_GROUP_X, 3);
+   for (unsigned i = 0; i < 3; i++)
+      OUT_RING(ring, 1);
+   OUT_PKT7(ring, CP_EXEC_CS_INDIRECT, 4);
+   OUT_RING(ring, 0);
+   OUT_RELOC(ring, dispatch->indirect->memory->bo,
+      dispatch->indirect->offset + dispatch->indirect_offset, 0, 0);
+   OUT_RING(ring, A5XX_CP_EXEC_CS_INDIRECT_3_LOCALSIZEX(v->local_size[0] - 1) |
+      A5XX_CP_EXEC_CS_INDIRECT_3_LOCALSIZEY(v->local_size[1] - 1) |
+      A5XX_CP_EXEC_CS_INDIRECT_3_LOCALSIZEZ(v->local_size[2] - 1));
+   OUT_WFI5(ring);
+}
+
+static VkResult
+rd_execute_native_indirect(struct rd_device *device, const struct rd_dispatch *dispatch,
+                            struct rd_submit_window *window)
+{
+   for (unsigned i = 0; i < dispatch->pipeline->descriptor_count; i++) {
+      if ((dispatch->pipeline->used_descriptors & (UINT64_C(1) << i)) &&
+          !rd_descriptor_ready(&dispatch->descriptors[i], false))
+         return VK_ERROR_UNKNOWN;
+   }
+   struct fd_bo *params = NULL;
+   if (dispatch->pipeline->variant->need_driver_params) {
+      params = fd_bo_new(device->fd, sizeof(struct ir3_driver_params_cs), FD_BO_NOMAP,
+                         "radish-indirect-params");
+      if (!params)
+         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+   }
+   struct fd_submit *submit = fd_submit_new(device->pipe);
+   struct fd_ringbuffer *ring = submit ? fd_submit_new_ringbuffer(submit, 0,
+      FD_RINGBUFFER_PRIMARY | FD_RINGBUFFER_GROWABLE) : NULL;
+   if (!ring) {
+      if (submit)
+         fd_submit_del(submit);
+      if (params)
+         fd_bo_del(params);
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
+   uint32_t *initial_start = ring->start;
+   cs_restore_emit(ring, device);
+   cs_program_emit(ring, dispatch->pipeline);
+   rd_emit_constants(ring, dispatch);
+   rd_emit_buffers(device, ring, dispatch);
+   rd_emit_shader_resources(device, ring, dispatch);
+   rd_emit_image_constants(ring, dispatch);
+   /* Prior same-pipe submits end with a completed CACHE_FLUSH_TS. Restore
+    * invalidates UCHE; no CPU readback or completion drain is needed here. */
+   if (params)
+      rd_emit_indirect_driver_params(ring, dispatch, params);
+   rd_emit_indirect_dispatch(ring, dispatch);
+   rd_flush(device, ring);
+   VkResult result = rd_finish_window_submit(device, submit, ring, window,
+                                             initial_start, false);
+   /* Relocations retain both argument and parameter BOs through completion. */
+   if (params)
+      fd_bo_del(params);
+   return result;
 }
 
 static bool
@@ -2844,8 +2986,11 @@ rd_resolve_dispatch_descriptors(const struct rd_dispatch_record *record,
 static bool
 rd_window_dispatch_supported(struct rd_device *device, const struct rd_dispatch_record *record)
 {
-   return rd_window_pipeline(device, record->pipeline, record->indirect) &&
-          rd_resolve_dispatch_descriptors(record, NULL);
+   bool pipeline_ok = record->indirect ?
+      rd_native_indirect_supported(device, record->pipeline, record->indirect,
+                                    record->indirect_offset) :
+      rd_window_pipeline(device, record->pipeline, false);
+   return pipeline_ok && rd_resolve_dispatch_descriptors(record, NULL);
 }
 
 static VkResult
@@ -3015,6 +3160,10 @@ rd_queue_submit(struct vk_queue *queue, struct vk_queue_submit *submit)
             if (result != VK_SUCCESS)
                goto commands_done;
          }
+         bool native_indirect = recorded->type == RD_CMD_DISPATCH &&
+            rd_native_indirect_supported(device, dispatch->pipeline, dispatch->indirect,
+                                          dispatch->indirect_offset) &&
+            list_is_empty(&device->active_queries);
          /* barriers need no CPU drain: every GPU chunk ends with a cache
           * flush and starts with UCHE invalidate + WFI, and same-pipe
           * submits execute in order; CPU-side ops below still drain */
@@ -3026,7 +3175,7 @@ rd_queue_submit(struct vk_queue *queue, struct vk_queue_submit *submit)
              (recorded->type == RD_CMD_IMAGE_COPY &&
               rd_image_copy_gpu_supported(device, &recorded->image_transfer, small_copies)));
          if (recorded->type == RD_CMD_DISPATCH)
-            can_defer = rd_compute_can_defer(async, deferred,
+            can_defer = native_indirect || rd_compute_can_defer(async, deferred,
                recorded->dispatch.indirect,
                rd_window_pipeline(device, dispatch->pipeline, dispatch->indirect));
          if (!can_defer) {
@@ -3039,16 +3188,26 @@ rd_queue_submit(struct vk_queue *queue, struct vk_queue_submit *submit)
             bool tail_fence = compute_tail && can_defer &&
                i == last_work_buffer && recorded == last_work;
             result = VK_SUCCESS;
-            if (dispatch->indirect)
-               result = rd_resolve_indirect(device, &execution);
-            if (result == VK_SUCCESS)
-               result = rd_prepare_sampling(device, &execution);
-            if (result == VK_SUCCESS)
-               result = rd_execute_dispatch(device, dispatch,
-                                            profile ? &submit_profile : NULL,
-                                            can_defer ? window : NULL, tail_fence);
-            if (result == VK_SUCCESS)
-               rd_query_account_dispatch(device, dispatch);
+            if (native_indirect) {
+               result = rd_execute_native_indirect(device, dispatch, window);
+            } else {
+               if (dispatch->indirect)
+                  result = rd_resolve_indirect(device, &execution);
+               if (result == VK_SUCCESS)
+                  result = rd_prepare_sampling(device, &execution);
+               if (result == VK_SUCCESS)
+                  result = rd_execute_dispatch(device, dispatch,
+                                               profile ? &submit_profile : NULL,
+                                               can_defer ? window : NULL, tail_fence);
+               if (result == VK_SUCCESS)
+                  rd_query_account_dispatch(device, dispatch);
+            }
+            if (dispatch->indirect && debug_get_option_native_indirect_debug()) {
+               const struct ir3_shader_variant *v = dispatch->pipeline->variant;
+               fprintf(stderr, "RADISH_INDIRECT path=%s result=%d instructions=%u loops=%u barrier=%u shared=%u params=%u\n",
+                       native_indirect ? "native" : "cpu", result, v->instrlen,
+                       v->loops, v->has_barrier, v->shared_size, v->need_driver_params);
+            }
             if (execution.sampling_addresses)
                fd_bo_del(execution.sampling_addresses);
          } else if (small_copies && can_defer && recorded->type == RD_CMD_IMAGE_COPY) {

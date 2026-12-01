@@ -254,6 +254,7 @@ def main():
         (directory / 'dispatch_preflight_under_test.h').write_text(
             extract(descriptor, 'rd_descriptor_dynamic_offset_valid') +
             ''.join(extract(queue, name) for name in ('rd_window_pipeline',
+                                                     'rd_native_indirect_supported',
                                                      'rd_resolve_dispatch_descriptors',
                                                      'rd_window_dispatch_supported')))
         cache_types = private[private.index('struct rd_stage_dynamic_offsets {'):
