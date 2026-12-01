@@ -2465,6 +2465,13 @@ rd_gfx_draw(struct fd_ringbuffer *ring, struct rd_device *device,
              uint32_t gmem_input_slot)
 {
    const struct rd_gfx_pipeline *gfx = draw->pipeline->gfx;
+   if (!rd_stage_resources_ready(gfx->vs.res, draw->descriptors[0]) ||
+       !rd_stage_resources_ready(gfx->fs.res, draw->descriptors[1])) {
+      /* Do not submit a draw with stale texture state. Valid resources pass
+       * the same construction used by the emitter; no hardware guess here. */
+      vk_device_set_lost(&device->vk, "Radish graphics resource preflight failed");
+      return false;
+   }
    const struct vk_dynamic_graphics_state *dyn = &gfx->dynamic;
    unsigned nr = 0;
    uint32_t components = 0;
@@ -2651,6 +2658,8 @@ rd_gfx_draw(struct fd_ringbuffer *ring, struct rd_device *device,
    OUT_RING(ring, MAX2(MAX2(vres->resource_usage.texture_count, vres->resource_usage.sampler_count),
                       gfx->vs.v->image_mapping.tex_base + gfx->vs.v->image_mapping.num_tex));
    OUT_PKT4(ring, REG_A5XX_TPL1_FS_TEX_COUNT, 1);
+   /* a5xx.xml defines TEX_COUNT as a whole reg32 uint, not a 4-bit field:
+    * the 20 slots including input attachments are representable here. */
    OUT_RING(ring, MAX2(fres->resource_usage.texture_count, fres->resource_usage.sampler_count));
    OUT_PKT4(ring, REG_A5XX_TPL1_CS_TEX_COUNT, 1);
    OUT_RING(ring, 0);

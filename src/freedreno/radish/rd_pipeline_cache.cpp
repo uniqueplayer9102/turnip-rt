@@ -122,9 +122,12 @@ static bool resource_metadata_valid(const rd_pipeline *saved,
 {
    const uint32_t count = saved->resource_count;
    const rd_nir_resource_usage *usage = &saved->resource_usage;
+   /* Only fragment input attachments occupy slots 16..19; ordinary sampled
+    * descriptors, including all compute/vertex textures, use slots 0..15. */
+   const uint32_t texture_limit = stage == VK_SHADER_STAGE_FRAGMENT_BIT ? 20 : 16;
    if (!layout || layout->set_count > RD_MAX_SETS || count > RD_MAX_ACTIVE_RESOURCES ||
        saved->descriptor_count != count || saved->buffer_count > 32 ||
-       usage->texture_count > 20 || usage->sampler_count > 16 || usage->image_count > 16 ||
+       usage->texture_count > texture_limit || usage->sampler_count > 16 || usage->image_count > 16 ||
        saved->buffer_count + usage->image_count > 32 ||
        saved->sampling_mask || saved->sampling_buffer ||
        (stage != VK_SHADER_STAGE_COMPUTE_BIT && saved->buffer_count > RD_GFX_MAX_BUFFERS))
@@ -146,6 +149,7 @@ static bool resource_metadata_valid(const rd_pipeline *saved,
       if (reinterpret_cast<const uint8_t *>(saved)[offset] > 1)
          return false;
    uint32_t buffers = 0;
+   uint32_t input_texture_count = 0;
    uint32_t buffer_slots = 0, texture_slots = 0, sampler_slots = 0, image_slots = 0;
    for (uint32_t i = 0; i < count; i++) {
       const rd_nir_resource_binding *resource = &saved->resources[i];
@@ -209,6 +213,8 @@ static bool resource_metadata_valid(const rd_pipeline *saved,
          if ((input && (stage != VK_SHADER_STAGE_FRAGMENT_BIT || slot < 16)) ||
              slot >= limit || planes > limit - slot)
             return false;
+         if (input)
+            input_texture_count = MAX2(input_texture_count, slot + 1);
          for (uint32_t p = 0; p < planes; p++) {
             if (saved->texture_descriptors[slot + p] != i || saved->texture_planes[slot + p] != p ||
                 (texture_slots & (1u << (slot + p))))
@@ -236,7 +242,8 @@ static bool resource_metadata_valid(const rd_pipeline *saved,
          return false;
       }
    }
-   return buffers == saved->buffer_count && !(usage->textures & ~texture_slots) &&
+   return (usage->texture_count <= 16 || usage->texture_count <= input_texture_count) &&
+          buffers == saved->buffer_count && !(usage->textures & ~texture_slots) &&
           !(usage->samplers & ~sampler_slots) && !(usage->images & ~image_slots);
 }
 
@@ -265,8 +272,7 @@ static bool variant_resources_valid(const rd_pipeline *saved, const ir3_shader_v
    for (uint32_t i = 0; i < mapping->num_tex; i++) {
       uint32_t resource = mapping->tex_to_image[i];
       if (resource & UAV_SSBO) {
-         if (stage == VK_SHADER_STAGE_VERTEX_BIT ||
-             (resource & ~UAV_SSBO) >= saved->buffer_count)
+         if ((resource & ~UAV_SSBO) >= saved->buffer_count)
             return false;
       } else if (resource >= saved->resource_usage.image_count) {
          return false;

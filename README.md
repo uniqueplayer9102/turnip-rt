@@ -55,6 +55,25 @@ src/freedreno/common/                   fd5_hw.h register defines
 src/freedreno/registers/adreno/a5xx.xml register semantics
 ```
 
+## Extension support and validation limits
+
+The experimental driver advertises `VK_EXT_debug_utils`, `VK_KHR_map_memory2`,
+`VK_KHR_shader_non_semantic_info`, `VK_KHR_shader_expect_assume`, and
+`VK_EXT_subgroup_size_control`. Debug messenger dispatch is host-tested;
+debug-utils labels still require A506 hardware validation. Mapping (including
+cache maintenance), vertex storage-image reads, and full-subgroup behavior also
+require A506 hardware validation. Vertex storage-image writes/unsupported image
+operations are rejected; subgroup size control is compute-only with API size 16.
+Placed/reserved mappings (`VK_EXT_map_memory_placed`) are not supported.
+
+Input attachments occupy texture slots 16–19. `TPL1_FS_TEX_COUNT` is an unsigned
+32-bit register in `src/freedreno/registers/adreno/a5xx.xml` (offset `0xe750`),
+included by `src/freedreno/common/fd5_hw.h`; 20 is representable without truncation.
+This register evidence does not establish A506 execution correctness for those
+slots: input-attachment rendering still requires hardware validation.
+Queue event waits have the same five-second failure budget as GPU waits; expiry
+marks the device lost rather than allowing a hoisted wait to stall indefinitely.
+
 ## Building
 
 Radish is a Vulkan driver inside Mesa that talks to the Adreno DRM device
@@ -233,6 +252,20 @@ Adreno 506 hardware pixel validation is still required for the new cases.
 
 ## Supported extensions
 
+Names below omit the `VK_` prefix. Instance extensions:
+
+```
+EXT_debug_utils                  KHR_surface
+KHR_get_surface_capabilities2    KHR_surface_maintenance1
+EXT_surface_maintenance1         EXT_headless_surface
+KHR_get_physical_device_properties2  KHR_device_group_creation
+KHR_external_memory_capabilities KHR_external_fence_capabilities
+KHR_external_semaphore_capabilities
+```
+
+`KHR_wayland_surface`, `KHR_xcb_surface`, and `KHR_xlib_surface` are advertised
+only when their platform support is compiled in. Device extensions:
+
 ```
 KHR_swapchain                     KHR_incremental_present
 KHR_device_group                  KHR_descriptor_update_template
@@ -247,12 +280,22 @@ EXT_physical_device_drm           KHR_storage_buffer_storage_class
 KHR_16bit_storage                 KHR_8bit_storage
 KHR_shader_float16_int8           KHR_relaxed_block_layout
 KHR_sampler_mirror_clamp_to_edge  EXT_host_query_reset
-KHR_copy_commands2
+KHR_copy_commands2               KHR_push_descriptor
+KHR_map_memory2                  KHR_shader_non_semantic_info
+KHR_shader_expect_assume         EXT_subgroup_size_control
+KHR_swapchain_maintenance1       EXT_swapchain_maintenance1
+KHR_calibrated_timestamps        GOOGLE_display_timing
+EXT_multi_draw
 ```
 
 `KHR_external_semaphore[_fd]` is only advertised when the render node supports
 sync file import and export. `KHR_timeline_semaphore` is advertised when the
 render node's syncobj support includes the required timeline features.
+`KHR_present_id` and `KHR_present_wait` require both graphics and timeline
+support. `EXT_multi_draw` is graphics-only; swapchain, swapchain maintenance,
+incremental present, and display timing extensions are disabled in compute-only
+mode. The five-second queue event-wait budget ends in `VK_ERROR_DEVICE_LOST`
+and marks the device lost; it is not a recoverable `VK_TIMEOUT`.
 
 For YCbCr conversion, put the sampler in `pImmutableSamplers` on a combined
 image sampler binding and use an image view with the same conversion state.

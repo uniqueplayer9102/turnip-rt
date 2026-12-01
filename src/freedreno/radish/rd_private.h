@@ -540,6 +540,7 @@ void rd_render_barrier(struct rd_command_buffer *command);
 void rd_gfx_pipeline_destroy(struct rd_device *device, struct rd_pipeline *pipeline);
 void rd_sampler_descriptor(const struct vk_sampler_state *state, uint32_t words[4]);
 bool rd_descriptor_ready(const struct rd_descriptor *descriptor, bool require_native_pitch);
+bool rd_stage_resources_ready(const struct rd_pipeline *stage, const struct rd_descriptor *descriptors);
 bool rd_descriptor_dynamic_offset_valid(const struct rd_descriptor *descriptor,
                                         uint32_t offset);
 bool rd_descriptor_apply_dynamic_offset(struct rd_descriptor *descriptor,

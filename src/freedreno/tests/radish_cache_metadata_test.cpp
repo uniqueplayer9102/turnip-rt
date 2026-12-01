@@ -11,6 +11,7 @@
 #define IR3_MAX_SHADER_BUFFERS 32
 #define UAV_SSBO 0x80
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define MAX2(a, b) ((a) > (b) ? (a) : (b))
 #define container_of(p, type, member) \
    reinterpret_cast<const type *>(reinterpret_cast<const char *>(p) - offsetof(type, member))
 struct vk_descriptor_set_layout { uint32_t unused; };
@@ -97,7 +98,11 @@ int main()
       return resource_metadata_valid(&p, &layout, VK_SHADER_STAGE_COMPUTE_BIT);
    };
    assert(valid(good));
-   rd_pipeline bad = good;
+   rd_pipeline bad = good; bad.resource_usage.texture_count = 17;
+   assert(!valid(bad));
+   assert(!resource_metadata_valid(&bad, &layout, VK_SHADER_STAGE_VERTEX_BIT));
+   assert(!resource_metadata_valid(&bad, &layout, VK_SHADER_STAGE_FRAGMENT_BIT));
+   bad = good;
    bad.resources[0].descriptor_set = 4; assert(!valid(bad));
    bad = good; bad.resources[0].logical_slot = 1024; assert(!valid(bad));
    bad = good; bad.resources[0].descriptor_slot = 1; assert(!valid(bad));
@@ -169,6 +174,10 @@ int main()
    good.resource_usage.textures = 1u << 16;
    assert(resource_metadata_valid(&good, &layout, VK_SHADER_STAGE_FRAGMENT_BIT));
    assert(!valid(good));
+   good.resources[0].texture_slot = 19;
+   good.resource_usage.texture_count = 20;
+   good.resource_usage.textures = 1u << 19;
+   assert(resource_metadata_valid(&good, &layout, VK_SHADER_STAGE_FRAGMENT_BIT));
    bad = good; bad.resources[0].texture_slot = 20;
    assert(!resource_metadata_valid(&bad, &layout, VK_SHADER_STAGE_FRAGMENT_BIT));
    bad = good; bad.resources[0].texture_slot = 15;
@@ -181,9 +190,11 @@ int main()
    variant.image_mapping.num_tex = 1;
    variant.image_mapping.tex_to_image[0] = UAV_SSBO;
    assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
-   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_VERTEX_BIT));
+   assert(resource_metadata_valid(&good, &layout, VK_SHADER_STAGE_VERTEX_BIT));
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_VERTEX_BIT));
    variant.image_mapping.tex_to_image[0] = UAV_SSBO | 1;
    assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_VERTEX_BIT));
    variant.image_mapping.tex_to_image[0] = 0;
    assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
    variant.image_mapping.num_tex = 0;

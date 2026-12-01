@@ -1,4 +1,5 @@
 #include "rd_private.h"
+#include "rd_dependency.h"
 #include "vk_util.h"
 #include "vk_format.h"
 #include "vk_render_pass.h"
@@ -594,6 +595,8 @@ VKAPI_ATTR void VKAPI_CALL
 rd_CmdPipelineBarrier2(VkCommandBuffer handle, const VkDependencyInfo *info)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!rd_dependency_has_effect(info))
+      return;
    if (info->imageMemoryBarrierCount &&
        debug_get_bool_option("RADISH_DEBUG_ERRORS", false)) {
       for (uint32_t i = 0; i < info->imageMemoryBarrierCount; i++) {

@@ -78,6 +78,16 @@ test('check-xml-includes',
 )
 
 if with_radish_vk
+  test('radish-subgroup-compile',
+    executable('radish-subgroup-compile-test',
+      files('tests/radish_subgroup_compile_test.c'),
+      include_directories : [inc_freedreno, inc_include, inc_src],
+      link_with : libfreedreno_ir3,
+      dependencies : [idep_nir, idep_mesautil],
+      build_by_default : false,
+    ),
+    suite : ['freedreno', 'radish'],
+  )
   test('radish-subgroup',
     executable('radish-subgroup-test',
       files('tests/radish_subgroup_test.c'),

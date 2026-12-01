@@ -38,6 +38,7 @@ int main(void)
                          .offset = 64, .size = 128};
    VkMemoryUnmapInfo unmap = {.sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO, .memory = m};
    void *out = NULL;
+   assert(rd_UnmapMemory2(d, &unmap) == VK_ERROR_MEMORY_MAP_FAILED);
    map.flags = VK_MEMORY_MAP_PLACED_BIT_EXT;
    assert(rd_MapMemory2(d, &map, &out) == VK_ERROR_MEMORY_MAP_FAILED);
    assert(!memory.map);
@@ -67,6 +68,7 @@ int main(void)
    unmap.flags = 0;
    assert(rd_UnmapMemory2(d, &unmap) == VK_SUCCESS);
    assert(!memory.map && !memory.map_offset && !memory.map_end);
+   assert(rd_UnmapMemory2(d, &unmap) == VK_ERROR_MEMORY_MAP_FAILED);
    assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_ERROR_MEMORY_MAP_FAILED);
    map.size = VK_WHOLE_SIZE;
    assert(rd_MapMemory2(d, &map, &out) == VK_SUCCESS);

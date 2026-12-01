@@ -1,4 +1,5 @@
 #include "rd_private.h"
+#include "rd_dependency.h"
 #include <time.h>
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -128,8 +129,11 @@ rd_CmdWaitEvents2(VkCommandBuffer handle, uint32_t count,
    if (command->render) {
       uint32_t index = 0;
       util_dynarray_foreach(&command->commands, struct rd_command, recorded) {
-         if (recorded->type == RD_CMD_RENDER && recorded->render == command->render)
+         if (recorded->type == RD_CMD_RENDER && recorded->render == command->render) {
+            /* Use the first execution of this batch, never a later alias. */
             render_index = index;
+            break;
+         }
          index++;
       }
       if (render_index == UINT32_MAX) {
@@ -155,23 +159,42 @@ rd_CmdWaitEvents2(VkCommandBuffer handle, uint32_t count,
          }
       }
    }
+   uint32_t before = util_dynarray_num_elements(&command->commands, struct rd_command);
    for (uint32_t i = 0; i < count; i++)
       rd_record_event(command, RD_CMD_EVENT_WAIT, events[i]);
+   for (uint32_t i = 0; i < count; i++) {
+      if (!rd_dependency_has_effect(&infos[i]))
+         continue;
+      bool trailing = command->render && command->render->trailing_barrier;
+      rd_CmdPipelineBarrier2(handle, &infos[i]);
+      if (command->render) {
+         /* Keep the trailing draw barrier above, but also execute the wait's
+          * memory dependency before the render. RD_CMD_BARRIER performs full
+          * synchronization, like an out-of-render PipelineBarrier2. */
+         struct rd_command *barrier = rd_command_append(command, RD_CMD_BARRIER);
+         if (barrier)
+            barrier->render_pass_barrier = command->vk.runtime_rp_barrier;
+         /* With no preceding draw, the hoisted dependency plus render-start
+          * invalidate is sufficient. Never clear an earlier barrier, or a
+          * dependency between already-recorded and future draws. */
+         if (!command->render->draws.size)
+            command->render->trailing_barrier = trailing;
+      }
+   }
    if (render_index != UINT32_MAX && command->vk.record_result == VK_SUCCESS) {
       /* Renders are aggregated at recording time. Put the CPU waits before
        * the whole batch, not after it. Queue execution drains before events;
        * the render then starts with the usual cache invalidate and WFI. */
       struct rd_command *recorded = command->commands.data;
       uint32_t total = util_dynarray_num_elements(&command->commands, struct rd_command);
-      for (uint32_t i = 0; i < count; i++) {
-         struct rd_command wait = recorded[total - count + i];
+      uint32_t hoisted = total - before;
+      for (uint32_t i = 0; i < hoisted; i++) {
+         struct rd_command wait = recorded[before + i];
          memmove(&recorded[render_index + i + 1], &recorded[render_index + i],
-                 (total - count - render_index) * sizeof(*recorded));
+                 (before - render_index) * sizeof(*recorded));
          recorded[render_index + i] = wait;
       }
    }
-   for (uint32_t i = 0; i < count; i++)
-      rd_CmdPipelineBarrier2(handle, &infos[i]);
 }
 
 VkResult
@@ -182,10 +205,18 @@ rd_execute_event(struct rd_device *device, enum rd_command_type type,
    if (type != RD_CMD_EVENT_WAIT)
       return rd_event_set_state(device, event, type == RD_CMD_EVENT_SET);
    VkResult result = VK_SUCCESS;
+   /* Match the queue's five-second GPU wait budget. A timeout is device
+    * failure, not VK_TIMEOUT (not a QueueSubmit result). Monotonic elapsed
+    * time prevents spurious wakes from extending the budget. */
+   const int64_t start = os_time_get_nano();
    mtx_lock(&event->mutex);
    while (!event->signaled) {
       if (vk_device_is_lost(&device->vk)) {
          result = VK_ERROR_DEVICE_LOST;
+         break;
+      }
+      if (os_time_get_nano() - start >= 5000000000ll) {
+         result = vk_device_set_lost(&device->vk, "Radish event wait timed out");
          break;
       }
       struct timespec deadline;

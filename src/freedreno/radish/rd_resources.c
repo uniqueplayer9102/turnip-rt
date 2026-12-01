@@ -741,6 +741,60 @@ rd_emit_image_constants(struct fd_ringbuffer *ring,
                               SB4_CS_SHADER);
 }
 
+static bool
+rd_mapping_descriptor(const struct rd_pipeline *stage, uint32_t resource, uint32_t *slot)
+{
+   uint32_t index = resource & ~UAV_SSBO;
+   if (resource & UAV_SSBO) {
+      if (index >= stage->buffer_count || index >= ARRAY_SIZE(stage->buffer_descriptors))
+         return false;
+      *slot = stage->buffer_descriptors[index];
+   } else {
+      if (index >= stage->resource_usage.image_count || index >= ARRAY_SIZE(stage->image_descriptors))
+         return false;
+      *slot = stage->image_descriptors[index];
+   }
+   return *slot < stage->descriptor_count;
+}
+
+/* Recheck before emitting any draw: a construction failure must not leave a
+ * texture slot referring to the preceding draw. Descriptor snapshots remain
+ * immutable during submit; do not assume a hardware null descriptor encoding. */
+bool
+rd_stage_resources_ready(const struct rd_pipeline *stage, const struct rd_descriptor *descriptors)
+{
+   struct rd_resource resource;
+   const struct rd_nir_resource_usage *usage = &stage->resource_usage;
+   if (usage->texture_count > ARRAY_SIZE(stage->texture_descriptors) ||
+       usage->image_count > ARRAY_SIZE(stage->image_descriptors))
+      return false;
+   for (uint32_t i = 0; i < usage->texture_count; i++) {
+      if (!(usage->textures & (1u << i)))
+         continue;
+      if (stage->texture_descriptors[i] >= stage->descriptor_count ||
+          !rd_make_resource(&descriptors[stage->texture_descriptors[i]], &resource,
+                            stage->texture_planes[i]))
+         return false;
+   }
+   for (uint32_t i = 0; i < usage->image_count; i++) {
+      if (!(usage->images & (1u << i)))
+         continue;
+      if (stage->image_descriptors[i] >= stage->descriptor_count ||
+          !rd_make_resource(&descriptors[stage->image_descriptors[i]], &resource, 0))
+         return false;
+   }
+   const struct ir3_ibo_mapping *mapping = &stage->variant->image_mapping;
+   if (mapping->num_tex > ARRAY_SIZE(mapping->tex_to_image))
+      return false;
+   for (uint32_t i = 0; i < mapping->num_tex; i++) {
+      uint32_t slot;
+      if (!rd_mapping_descriptor(stage, mapping->tex_to_image[i], &slot) ||
+          !rd_make_resource(&descriptors[slot], &resource, 0))
+         return false;
+   }
+   return true;
+}
+
 /* Storage buffers and images of the fragment stage: the IBO state block
  * (SB4_SSBO, as Freedreno's a5xx uses for fragment shaders), image
  * dimension constants, and images read through the texture path. */
@@ -785,10 +839,10 @@ rd_emit_stage_ibos(struct rd_device *device, struct fd_ringbuffer *ring,
    }
    const struct ir3_ibo_mapping *mapping = &v->image_mapping;
    for (uint32_t i = 0; i < mapping->num_tex; i++) {
-      uint32_t resource_index = mapping->tex_to_image[i];
-      uint32_t slot = resource_index & UAV_SSBO ?
-         stage->buffer_descriptors[resource_index & ~UAV_SSBO] :
-         stage->image_descriptors[resource_index];
+      uint32_t slot;
+      /* Draw preflight rejects invalid mappings before emitting any state. */
+      if (!rd_mapping_descriptor(stage, mapping->tex_to_image[i], &slot))
+         continue;
       struct rd_resource resource;
       if (rd_make_resource(&descriptors[slot], &resource, 0))
          rd_emit_resource_texture_sb(ring, mapping->tex_base + i, &resource, SB4_FS_TEX);
@@ -818,13 +872,15 @@ rd_emit_stage_textures(struct rd_device *device, struct fd_ringbuffer *ring,
    }
    rd_emit_sampled_textures(ring, sb, stage, descriptors, skip_slot);
    if (sb == SB4_VS_TEX) {
-      /* Vertex storage images are read through ISAM, never the FS IBO block. */
+      /* Vertex storage resources use ISAM, never the FS IBO block.
+       * ir3 tags SSBO mappings with UAV_SSBO, just as in the FS path. */
       const struct ir3_ibo_mapping *mapping = &stage->variant->image_mapping;
       for (uint32_t i = 0; i < mapping->num_tex; i++) {
-         uint32_t image = mapping->tex_to_image[i];
-         assert(!(image & UAV_SSBO));
+         uint32_t slot;
+         if (!rd_mapping_descriptor(stage, mapping->tex_to_image[i], &slot))
+            continue;
          struct rd_resource resource;
-         if (rd_make_resource(&descriptors[stage->image_descriptors[image]], &resource, 0))
+         if (rd_make_resource(&descriptors[slot], &resource, 0))
             rd_emit_resource_texture_sb(ring, mapping->tex_base + i, &resource, sb);
       }
    }

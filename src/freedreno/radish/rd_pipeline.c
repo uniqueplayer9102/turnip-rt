@@ -357,17 +357,18 @@ rd_compile_pipeline(struct rd_device *device, struct rd_pipeline *pipeline,
    pipeline->descriptor_count = pipeline->resource_count;
    nir->info.num_ubos = 0;
    nir->info.num_ssbos = pipeline->buffer_count;
-   uint64_t local_count = 1;
-   for (unsigned i = 0; i < 3; i++) {
+   for (unsigned i = 0; i < 3; i++)
       pipeline->logical_local_size[i] = nir->info.workgroup_size[i];
-      local_count *= nir->info.workgroup_size[i];
-   }
    if (nir->info.workgroup_size_variable ||
        !rd_subgroup_workgroup_valid(stage->flags, pipeline->logical_local_size,
                                     RD_MAX_WORKGROUP_INVOCATIONS)) {
       ralloc_free(nir);
       return rd_pipeline_unsupported(__LINE__);
    }
+   /* The validator bounds the product before we use it for packing. */
+   uint64_t local_count = 1;
+   for (unsigned i = 0; i < 3; i++)
+      local_count *= pipeline->logical_local_size[i];
    pipeline->batch_local_memory = rd_batch_local_memory(nir);
    /* Full API subgroups require linear packing even when subgroup builtins
     * were optimized away. Do not change the actual hardware wave size. */
@@ -679,7 +680,8 @@ rd_CreateComputePipelines(VkDevice handle, VkPipelineCache cache, uint32_t count
           (infos[i].flags & ~(VK_PIPELINE_CREATE_DISPATCH_BASE_BIT |
              VK_PIPELINE_CREATE_ALLOW_DERIVATIVES_BIT | VK_PIPELINE_CREATE_DERIVATIVE_BIT |
              VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT))) {
-         failure = VK_ERROR_FEATURE_NOT_PRESENT;
+          if (failure == VK_SUCCESS)
+             failure = VK_ERROR_FEATURE_NOT_PRESENT;
          continue;
       }
       struct rd_pipeline *pipeline = vk_object_zalloc(&device->vk, allocator,
@@ -695,14 +697,16 @@ rd_CreateComputePipelines(VkDevice handle, VkPipelineCache cache, uint32_t count
       if (cached && !rd_subgroup_workgroup_valid(infos[i].stage.flags,
             pipeline->logical_local_size, RD_MAX_WORKGROUP_INVOCATIONS)) {
          rd_destroy_pipeline(device, pipeline, allocator);
-         failure = VK_ERROR_FEATURE_NOT_PRESENT;
+          if (failure == VK_SUCCESS)
+             failure = VK_ERROR_FEATURE_NOT_PRESENT;
          continue;
       }
       VkResult result = cached ? rd_upload_pipeline(device, pipeline) :
          rd_compile_pipeline(device, pipeline, &infos[i].stage, infos[i].flags);
       if (result != VK_SUCCESS) {
          rd_destroy_pipeline(device, pipeline, allocator);
-         failure = result;
+          if (failure == VK_SUCCESS || result == VK_ERROR_OUT_OF_HOST_MEMORY)
+             failure = result;
          continue;
       }
       if (!cached)

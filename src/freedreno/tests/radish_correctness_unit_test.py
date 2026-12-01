@@ -72,13 +72,24 @@ def main():
     event_wait = extract(event, 'rd_CmdWaitEvents2')
     assert 'if (command->render_continue)' in event_wait
     assert 'recorded[render_index + i] = wait;' in event_wait
-    assert event_wait.index('recorded[render_index + i] = wait;') < event_wait.index('rd_CmdPipelineBarrier2(')
+    assert event_wait.index('rd_CmdPipelineBarrier2(') < event_wait.index('recorded[render_index + i] = wait;')
+    assert 'barrier->render_pass_barrier = command->vk.runtime_rp_barrier;' in event_wait
+    compile_compute = extract(pipeline, 'rd_compile_pipeline')
+    assert compile_compute.index('!rd_subgroup_workgroup_valid(') < compile_compute.index('local_count *=')
+    register = driver.parent / 'registers/adreno/a5xx.xml'
+    assert re.search(r'<reg32 offset="0xe750" name="TPL1_FS_TEX_COUNT" type="uint"\s*/>',
+                     register.read_text())
+    assert '#include "a5xx.xml.h"' in (driver.parent / 'common/fd5_hw.h').read_text()
     gfx_compile = extract(graphics, 'rd_gfx_compile')
     assert 'resource_usage.image_writes' in gfx_compile
     assert 'resource_usage.image_unsupported_vertex' in gfx_compile
     assert 'if (sb == SB4_VS_TEX)' in extract(resources, 'rd_emit_stage_textures')
     barrier = extract(command, 'rd_CmdPipelineBarrier2')
     assert 'rd_render_barrier(command);' in barrier
+    assert barrier.index('if (!rd_dependency_has_effect(info))') < barrier.index('rd_render_barrier(command);')
+    draw_preflight = extract(graphics, 'rd_gfx_draw')
+    assert draw_preflight.index('rd_stage_resources_ready(') < draw_preflight.index('OUT_PKT4(')
+    assert 'vk_device_set_lost(' in draw_preflight
     assert 'copy->barrier |= render->trailing_barrier || input;' in graphics
     batch = extract(queue, 'rd_render_batch_count')
     assert 'command->type != RD_CMD_RENDER' in batch
@@ -165,7 +176,21 @@ def main():
             extract(pipeline, 'rd_pipeline_resource') + extract(nir_resources, 'rd_mark_resource') +
             extract(nir_resources, 'rd_lower_texture_sampler'))
         (directory / 'event_wait_under_test.h').write_text(
-            extract(event, 'rd_record_event') + event_wait)
+             extract(event, 'rd_record_event') + event_wait)
+        (directory / 'audit_resources_under_test.h').write_text(''.join(extract(resources, name)
+            for name in ('rd_mapping_descriptor', 'rd_stage_resources_ready', 'rd_emit_stage_textures')))
+        (directory / 'rd_dependency.h').write_text((driver / 'rd_dependency.h').read_text())
+        hash_stage = (vk_runtime / 'vk_pipeline.c').read_text()
+        assert '_mesa_blake3_update(&ctx, &info->flags, sizeof(info->flags));' in hash_stage
+        assert '_mesa_blake3_update(&ctx, &req_subgroup_size, sizeof(req_subgroup_size));' in hash_stage
+        (directory / 'audit_compute_under_test.h').write_text(extract(
+            pipeline.replace('VKAPI_ATTR VkResult VKAPI_CALL', 'VkResult'), 'rd_CreateComputePipelines'))
+        (directory / 'audit_workgroup_under_test.h').write_text((driver / 'rd_subgroup.h').read_text())
+        (directory / 'audit_event_under_test.h').write_text(
+            extract(event, 'rd_event_set_state') + extract(event, 'rd_execute_event'))
+        (directory / 'audit_unmap_under_test.h').write_text(extract(
+            (driver / 'rd_memory.c').read_text().replace('VKAPI_ATTR VkResult VKAPI_CALL', 'VkResult'),
+            'rd_UnmapMemory2'))
         (directory / 'sampled_textures_under_test.h').write_text(''.join(
              extract(resources, name) for name in ('rd_resource_packet', 'rd_emit_resource_texture_words',
                                                     'rd_emit_resource_texture_sb', 'rd_emit_sampled_textures',
@@ -285,6 +310,11 @@ def main():
         if args.include:
             includes += ['-I', str(args.include)]
         for compiler, source, standard in ((args.cc, 'radish_correctness_unit_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_audit_resources_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_audit_event_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_audit_unmap_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_audit_workgroup_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_audit_compute_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_local_read_eligibility_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_event_wait_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_wsi_extensions_test.c', '-std=gnu11'),
@@ -295,6 +325,12 @@ def main():
             subprocess.run([*shlex.split(compiler), standard, '-Wall', '-Wextra', '-Werror', '-O2',
                             *includes, '-o', str(binary), str(tests / source)], check=True)
             subprocess.run([str(binary)], check=True, timeout=15)
+        # Exercise the SSBO descriptor path with driver asserts disabled as well.
+        binary = directory / 'radish_audit_resources_release_test'
+        subprocess.run([*shlex.split(args.cc), '-std=gnu11', '-DNDEBUG', '-Wall', '-Wextra',
+                        '-Werror', '-O2', *includes, '-o', str(binary),
+                        str(tests / 'radish_audit_resources_test.c')], check=True)
+        subprocess.run([str(binary)], check=True, timeout=15)
         binary = directory / 'radish_push_bank_test'
         subprocess.run([*shlex.split(args.cc), '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2',
                         *includes, '-o', str(binary), str(tests / 'radish_push_bank_test.c')], check=True)
