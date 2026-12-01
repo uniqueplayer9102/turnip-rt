@@ -1,0 +1,25 @@
+#version 450
+#extension GL_EXT_expect_assume : require
+#extension GL_EXT_debug_printf : require
+
+layout(local_size_x = 16) in;
+layout(set = 0, binding = 0, std430) buffer Results { uint words[]; };
+
+void main()
+{
+    uint i = gl_LocalInvocationIndex;
+    uint base = i * 8u;
+    uint inputValue = words[base];
+    // Every input satisfies the assumption. The expected value deliberately
+    // differs: expectEXT must return inputValue, not the hint.
+    assumeEXT(inputValue >= 1u && inputValue <= 16u);
+    uint value = expectEXT(inputValue, 99u);
+    bool odd = expectEXT((inputValue & 1u) != 0u, true);
+    words[base + 1u] = value * 7u + (odd ? 3u : 5u);
+    words[base + 2u] = uint(odd);
+    words[base + 3u] = expectEXT(inputValue, 0u);
+    // A real non-semantic instruction accompanies observable storage writes.
+    // Native printf output is not required by shader_non_semantic_info.
+    if (i == 0u)
+        debugPrintfEXT("radish enablement nonsemantic %u", value);
+}

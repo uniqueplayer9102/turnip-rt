@@ -59,6 +59,35 @@ the test file.
 The Radish suite also runs the FP16 layout, GMEM clear/damage, multi-draw and
 NIR subword-access regression tests. None of these host tests needs a GPU.
 
+Focused sanitizer checks run actual event-hoisting and cache-metadata helpers:
+
+```sh
+python3 src/freedreno/tests/radish_sanitizer_test.py
+python3 src/freedreno/tests/radish_validator_property_test.py
+```
+
+These use ASan/UBSan with recovery disabled and fail on sanitizer diagnostics,
+including leak reports. They are host helper checks, not GPU synchronization
+proof or a sanitizer build of the entire driver. Validator properties use an
+independent reference model and a reproducible seed rather than source strings.
+The enablement test loads the built ICD for host-visible API behavior; its
+explicit device mode is required for feature, mapping and shader execution
+coverage. A host pass does not imply A506 execution coverage.
+
+```sh
+python3 src/freedreno/tests/radish_enablement_test.py --icd /path/to/libvulkan_radish.so
+python3 src/freedreno/tests/radish_enablement_test.py --compile-only --output-directory /tmp/enablement-shaders
+python3 src/freedreno/tests/radish_enablement_test.py --device --icd-json /path/to/staged/icd.json --shader-directory /path/to/enablement-shaders
+```
+
+Device mode checks feature advertisement/enabling, unsupported-feature rejection,
+map/unmap2 sentinel preservation, subgroup membership/election/full-subgroup
+execution and expect/assume with nonsemantic instructions. Cold and imported-cache
+pipelines must produce the same guarded readbacks; importing cache data does not
+by itself prove an internal cache hit. All 18 small dispatch cases passed on
+vince/A506. The property runner covers descriptor coverage/type and subgroup
+validation, not complete descriptor-update rollover semantics or cache parsing.
+
 ## 3. aarch64 build (pmbootstrap chroot)
 
 The phone build is driven by an APKBUILD, not by the host Meson options.

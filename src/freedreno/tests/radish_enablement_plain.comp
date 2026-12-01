@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0, std430) buffer Results { uint words[]; };
+
+void main()
+{
+    uint i = gl_LocalInvocationIndex;
+    uint base = i * 8u;
+    words[base + 1u] = gl_LocalInvocationID.x;
+    words[base + 2u] = gl_LocalInvocationID.y;
+    words[base + 3u] = i;
+    words[base + 4u] = words[base] * 13u + i;
+}

@@ -1,0 +1,23 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0, std430) buffer Results { uint words[]; };
+shared uint active_count[256];
+
+void main()
+{
+    uint i = gl_LocalInvocationIndex;
+    active_count[i] = 0u;
+    barrier();
+    atomicAdd(active_count[gl_SubgroupID], 1u);
+    barrier();
+    uint base = i * 8u;
+    words[base + 1u] = gl_SubgroupSize;
+    words[base + 2u] = gl_SubgroupInvocationID;
+    words[base + 3u] = gl_SubgroupID;
+    words[base + 4u] = gl_NumSubgroups;
+    words[base + 5u] = active_count[gl_SubgroupID];
+    words[base + 6u] = i;
+    words[base + 7u] = subgroupElect() ? 1u : 0u;
+}

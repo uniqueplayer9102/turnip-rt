@@ -98,7 +98,8 @@ if with_radish_vk
   )
   test('radish-enablement',
     prog_python,
-    args : files('tests/radish_enablement_test.py'),
+    args : [files('tests/radish_enablement_test.py'), '--icd', libvulkan_radish.full_path()],
+    depends : libvulkan_radish,
     suite : ['freedreno', 'radish'],
   )
   test('radish-compatibility',
@@ -133,6 +134,16 @@ if with_radish_vk
   test('radish-indirect-packets',
     prog_python,
     args : [files('tests/radish_indirect_packet_test.py'), '--build', meson.project_build_root()],
+    suite : ['freedreno', 'radish'],
+  )
+  test('radish-validator-properties',
+    prog_python,
+    args : files('tests/radish_validator_property_test.py'),
+    suite : ['freedreno', 'radish'],
+  )
+  test('radish-sanitizers',
+    prog_python,
+    args : files('tests/radish_sanitizer_test.py'),
     suite : ['freedreno', 'radish'],
   )
   foreach name : ['fp16_layout', 'gmem_clear', 'gmem_damage', 'multi_draw']
