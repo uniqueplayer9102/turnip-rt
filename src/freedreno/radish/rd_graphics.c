@@ -42,6 +42,9 @@ DEBUG_GET_ONCE_BOOL_OPTION(gmem_elide_clear_load, "RADISH_GMEM_ELIDE_CLEAR_LOAD"
 DEBUG_GET_ONCE_BOOL_OPTION(gmem_damage_tiles, "RADISH_GMEM_DAMAGE_TILES", false)
 DEBUG_GET_ONCE_BOOL_OPTION(async_depth_stencil, "RADISH_ASYNC_DEPTH_STENCIL", false)
 DEBUG_GET_ONCE_BOOL_OPTION(readonly_bo_tracking, "RADISH_READONLY_BO_TRACKING", false)
+DEBUG_GET_ONCE_BOOL_OPTION(gfx_const_reuse, "RADISH_GFX_CONST_REUSE", true)
+DEBUG_GET_ONCE_BOOL_OPTION(native_draw_indirect, "RADISH_NATIVE_DRAW_INDIRECT", false)
+DEBUG_GET_ONCE_BOOL_OPTION(draw_indirect_debug, "RADISH_DRAW_INDIRECT_DEBUG", false)
 DEBUG_GET_ONCE_BOOL_OPTION(render_gpu_timing, "RADISH_RENDER_GPU_TIMING", false)
 DEBUG_GET_ONCE_BOOL_OPTION(render_gpu_detail, "RADISH_RENDER_GPU_DETAIL", false)
 DEBUG_GET_ONCE_BOOL_OPTION(query_free_render, "RADISH_QUERY_FREE_RENDER", true)
@@ -753,13 +756,57 @@ rd_attachment_ops_supported(VkAttachmentLoadOp load, VkAttachmentStoreOp store,
 static bool
 rd_render_color_none(const struct rd_render *render)
 {
+   if (render->sysmem_none)
+      return true;
    for (unsigned i = 0; i < render->color_count; i++) {
       const struct rd_render_attachment *a = &render->color[i];
-      if (a->view && (a->load == VK_ATTACHMENT_LOAD_OP_NONE_KHR ||
+      if (a->view && (a->load_none || a->store_none ||
+                      a->load == VK_ATTACHMENT_LOAD_OP_NONE_KHR ||
                       a->store == VK_ATTACHMENT_STORE_OP_NONE_KHR))
          return true;
    }
    return false;
+}
+
+/* Common lowering synthesizes LOAD/STORE for intermediate subpasses, including
+ * overlapping multiview masks. Do not change those enums: earlier draw values
+ * must survive. Instead keep the original NONE policy and use sysmem for the
+ * entire legacy pass. Sysmem has no explicit attachment load, store or discard.
+ * Inspect descriptions by attachment index, not by image view (aliases may have
+ * different ops). Unused descriptions have no load/store operations. */
+static bool
+rd_render_pass_none(struct rd_render *render, const struct vk_render_pass *pass,
+                    uint32_t subpass_idx)
+{
+   if (!pass)
+      return true;
+   for (unsigned i = 0; i < pass->attachment_count; i++) {
+      const struct vk_render_pass_attachment *a = &pass->attachments[i];
+      if (!a->view_mask)
+         continue;
+      bool main_none = (a->aspects & (VK_IMAGE_ASPECT_COLOR_BIT | VK_IMAGE_ASPECT_DEPTH_BIT)) &&
+         (a->load_op == VK_ATTACHMENT_LOAD_OP_NONE_KHR ||
+          a->store_op == VK_ATTACHMENT_STORE_OP_NONE_KHR);
+      bool stencil_none = (a->aspects & VK_IMAGE_ASPECT_STENCIL_BIT) &&
+         (a->stencil_load_op == VK_ATTACHMENT_LOAD_OP_NONE_KHR ||
+          a->stencil_store_op == VK_ATTACHMENT_STORE_OP_NONE_KHR);
+      /* Also reject input-only DS NONE, which may never reach the ordinary
+       * attachment validator, or may have its NONE hidden by lowering. */
+      if ((main_none || stencil_none) &&
+          (a->aspects & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)))
+         return false;
+      render->sysmem_none |= main_none;
+   }
+   const struct vk_subpass *subpass = &pass->subpasses[subpass_idx];
+   for (unsigned i = 0; i < MIN2(render->color_count, subpass->color_count); i++) {
+      uint32_t index = subpass->color_attachments[i].attachment;
+      if (index == VK_ATTACHMENT_UNUSED || !render->color[i].view)
+         continue;
+      const struct vk_render_pass_attachment *a = &pass->attachments[index];
+      render->color[i].load_none = a->load_op == VK_ATTACHMENT_LOAD_OP_NONE_KHR;
+      render->color[i].store_none = a->store_op == VK_ATTACHMENT_STORE_OP_NONE_KHR;
+   }
+   return true;
 }
 
 static bool
@@ -787,6 +834,8 @@ rd_render_attachment(struct rd_render_attachment *out, const VkRenderingAttachme
    out->load = info->loadOp;
    out->store = info->storeOp;
    out->clear = info->clearValue;
+   out->load_none = info->loadOp == VK_ATTACHMENT_LOAD_OP_NONE_KHR;
+   out->store_none = info->storeOp == VK_ATTACHMENT_STORE_OP_NONE_KHR;
    return true;
 }
 
@@ -915,6 +964,11 @@ rd_CmdBeginRendering(VkCommandBuffer handle, const VkRenderingInfo *info)
       render->samples = MAX2(render->samples, render->depth.view->vk.image->samples);
    if (render->stencil.view)
       render->samples = MAX2(render->samples, render->stencil.view->vk.image->samples);
+   /* Tag after the view/enums have been copied. The runtime-only flag avoids
+    * mistaking an application's dynamic render inside a pass for lowering. */
+   if ((info->flags & VK_RENDERING_LOCAL_READ_CONCURRENT_ACCESS_CONTROL_BIT_KHR) &&
+       !rd_render_pass_none(render, command->vk.render_pass, command->vk.subpass_idx))
+      goto invalid_attachment;
    if ((info->flags & VK_RENDERING_LOCAL_READ_CONCURRENT_ACCESS_CONTROL_BIT_KHR) &&
        rd_gmem_fp16_subpass_enabled())
       rd_gmem_tag_subpass(render, &command->vk);
@@ -1353,6 +1407,7 @@ rd_record_draw(struct rd_command_buffer *command, bool ordinary)
       .scissor = dyn->vp.scissors[0],
       .cull = dyn->rs.cull_mode,
       .front = dyn->rs.front_face,
+      .polygon_mode = dyn->rs.polygon_mode,
       .ds = dyn->ds,
       .cb = dyn->cb,
       .bias_enable = dyn->rs.depth_bias.enable,
@@ -2214,7 +2269,7 @@ static void
 rd_gfx_consts(struct fd_ringbuffer *ring, struct rd_device *device,
               const struct rd_gfx_shader *shader, enum a4xx_state_block sb,
               const struct rd_draw *draw, const struct rd_descriptor *descriptors,
-               int32_t vertex_base, uint32_t view_index, bool load_view)
+               int32_t vertex_base, uint32_t view_index, bool load_view, bool load_static)
 {
    const struct ir3_shader_variant *v = shader->v;
    const struct ir3_const_state *state = ir3_const_state(v);
@@ -2255,7 +2310,7 @@ rd_gfx_consts(struct fd_ringbuffer *ring, struct rd_device *device,
          OUT_RING(ring, 0);
    }
    /* constant data (e.g. dynamically indexed constant arrays) */
-   if (v->constant_data_size) {
+   if (load_static && v->constant_data_size) {
       if (ir3_const_can_upload(&state->allocs, IR3_CONST_ALLOC_UBO_PTRS, v->constlen)) {
          unsigned base = state->allocs.consts[IR3_CONST_ALLOC_UBO_PTRS].offset_vec4;
          unsigned count = align(state->num_ubos, 2);
@@ -2285,7 +2340,7 @@ rd_gfx_consts(struct fd_ringbuffer *ring, struct rd_device *device,
       }
    }
    unsigned base = state->allocs.max_const_offset_vec4 * 4;
-   if (v->imm_state.count && base < constlen)
+   if (load_static && v->imm_state.count && base < constlen)
       rd_gfx_const(ring, sb, base, MIN2(align(v->imm_state.count, 4), constlen - base),
                    v->imm_state.values);
    if (sb == SB4_VS_SHADER && v->need_driver_params) {
@@ -2423,6 +2478,21 @@ rd_primtype(VkPrimitiveTopology topology)
    }
 }
 
+static uint32_t
+rd_polygon_raster_cntl(VkPolygonMode mode)
+{
+   enum adreno_pa_su_sc_draw type;
+   switch (mode) {
+   case VK_POLYGON_MODE_FILL: return 0;
+   case VK_POLYGON_MODE_LINE: type = PC_DRAW_LINES; break;
+   case VK_POLYGON_MODE_POINT: type = PC_DRAW_POINTS; break;
+   default: unreachable("Invalid polygon mode");
+   }
+   return A5XX_PC_RASTER_CNTL_POLYMODE_ENABLE |
+          A5XX_PC_RASTER_CNTL_POLYMODE_FRONT_PTYPE(type) |
+          A5XX_PC_RASTER_CNTL_POLYMODE_BACK_PTYPE(type);
+}
+
 struct rd_gfx_program_cache {
    const struct rd_gfx_pipeline *pipeline;
    unsigned max_loc;
@@ -2456,6 +2526,97 @@ rd_gfx_draw_auto(struct fd_ringbuffer *ring, const struct rd_draw *draw)
                   CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT));
    OUT_RING(ring, draw->instance_count);
    OUT_RING(ring, draw->vertex_count);
+}
+
+static bool
+rd_native_draw_supported(const struct rd_draw *draw)
+{
+   const struct rd_buffer *args = draw->indirect;
+   VkDeviceSize size = draw->indexed ? sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand);
+   if (!debug_get_option_native_draw_indirect() || !args || !args->memory || !args->memory->bo ||
+       (draw->indirect_offset & 3) || draw->indirect_offset > args->vk.size ||
+       size > args->vk.size - draw->indirect_offset || args->offset > UINT32_MAX ||
+       draw->indirect_offset > UINT32_MAX - args->offset ||
+       size > UINT32_MAX - args->offset - draw->indirect_offset)
+      return false;
+   if (draw->indexed && (!draw->index_buffer || !draw->index_buffer->memory ||
+       !draw->index_buffer->memory->bo || draw->index_offset > draw->index_buffer->vk.size ||
+       (draw->index_type != VK_INDEX_TYPE_UINT16 && draw->index_type != VK_INDEX_TYPE_UINT32)))
+      return false;
+   const struct ir3_shader_variant *v = draw->pipeline->gfx->vs.v;
+   if (v->need_driver_params) {
+      const struct ir3_const_state *state = ir3_const_state(v);
+      unsigned base = state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+      unsigned size = align(state->num_driver_params, 16);
+      if (!size || size > sizeof(struct ir3_driver_params_vs) / 4 || (base & 3) ||
+          base > v->constlen || size > (v->constlen - base) * 4)
+         return false;
+   }
+   return true;
+}
+
+static VkResult
+rd_gfx_indirect_params(struct rd_device *device, struct fd_ringbuffer *ring,
+                        const struct rd_draw *draw)
+{
+   const struct ir3_shader_variant *v = draw->pipeline->gfx->vs.v;
+   VkDeviceSize src = draw->indirect->offset + draw->indirect_offset;
+   unsigned first = draw->indexed ? 12 : 8;
+   if (v->need_driver_params) {
+      const struct ir3_const_state *state = ir3_const_state(v);
+      unsigned count = align(state->num_driver_params, 16);
+      struct fd_bo *bo = fd_bo_new(device->fd, sizeof(struct ir3_driver_params_vs), FD_BO_NOMAP,
+                                   "radish-indirect-vs-params");
+      if (!bo)
+         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+      struct ir3_driver_params_vs params = {.is_indexed_draw = draw->indexed ? ~0u : 0};
+      const uint32_t *words = (const uint32_t *)&params;
+      OUT_PKT7(ring, CP_MEM_WRITE, 2 + sizeof(params) / 4);
+      OUT_RELOC(ring, bo, 0, 0, 0);
+      for (unsigned i = 0; i < sizeof(params) / 4; i++)
+         OUT_RING(ring, words[i]);
+      OUT_PKT7(ring, CP_WAIT_MEM_WRITES, 0);
+      for (unsigned i = 0; i < 2; i++) {
+         OUT_PKT7(ring, CP_MEM_TO_MEM, 5);
+         OUT_RING(ring, 0);
+         OUT_RELOC(ring, bo, offsetof(struct ir3_driver_params_vs, vtxid_base) + i * 4, 0, 0);
+         OUT_RELOC(ring, draw->indirect->memory->bo, src + first + i * 4, 0, 0);
+      }
+      OUT_PKT7(ring, CP_WAIT_MEM_WRITES, 0);
+      OUT_WFI5(ring);
+      unsigned base = state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+      OUT_PKT7(ring, CP_LOAD_STATE4, 3);
+      OUT_RING(ring, CP_LOAD_STATE4_0_DST_OFF(base) | CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
+                     CP_LOAD_STATE4_0_STATE_BLOCK(SB4_VS_SHADER) | CP_LOAD_STATE4_0_NUM_UNIT(count / 4));
+      OUT_RELOC(ring, bo, 0, CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS), 0);
+      fd_bo_del(bo);
+   }
+   OUT_WFI5(ring);
+   OUT_PKT7(ring, CP_MEM_TO_REG, 3);
+   OUT_RING(ring, CP_MEM_TO_REG_0_REG(REG_A5XX_VFD_INDEX_OFFSET) | CP_MEM_TO_REG_0_CNT(2) |
+                  CP_MEM_TO_REG_0_WAIT_CACHE_FLUSH);
+   OUT_RELOC(ring, draw->indirect->memory->bo, src + first, 0, 0);
+   return VK_SUCCESS;
+}
+
+static void
+rd_gfx_draw_indirect(struct fd_ringbuffer *ring, const struct rd_draw *draw)
+{
+   uint32_t initiator = rd_gfx_draw_initiator(draw);
+   if (draw->indexed) {
+      unsigned size = draw->index_type == VK_INDEX_TYPE_UINT16 ? 2 : 4;
+      const struct rd_buffer *ib = draw->index_buffer;
+      OUT_PKT7(ring, CP_DRAW_INDX_INDIRECT, 6);
+      OUT_RING(ring, initiator | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_DMA) |
+                     CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(size == 2 ? INDEX4_SIZE_16_BIT : INDEX4_SIZE_32_BIT));
+      OUT_RELOC(ring, ib->memory->bo, ib->offset + draw->index_offset, 0, 0);
+      OUT_RING(ring, MIN2((ib->vk.size - draw->index_offset) / size, UINT32_MAX));
+   } else {
+      OUT_PKT7(ring, CP_DRAW_INDIRECT, 3);
+      OUT_RING(ring, initiator | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX));
+   }
+   OUT_RELOC(ring, draw->indirect->memory->bo,
+      draw->indirect->offset + draw->indirect_offset, 0, 0);
 }
 
 static bool
@@ -2552,6 +2713,10 @@ rd_gfx_draw(struct fd_ringbuffer *ring, struct rd_device *device,
       rd_gfx_viewport(ring, &draw->viewport);
 
    unsigned max_loc;
+   /* Program switches change constant-bank layout. Reuse only immutable
+    * shader data within this render's consecutive same-program draws. */
+   bool load_static = !debug_get_option_gfx_const_reuse() || !program_cache ||
+                      program_cache->pipeline != gfx;
    if (program_cache && program_cache->pipeline == gfx) {
       max_loc = program_cache->max_loc;
    } else {
@@ -2581,7 +2746,7 @@ rd_gfx_draw(struct fd_ringbuffer *ring, struct rd_device *device,
    OUT_RING(ring, A5XX_GRAS_SU_POLY_OFFSET_OFFSET(draw->bias_enable ? draw->bias_constant : 0));
    OUT_RING(ring, A5XX_GRAS_SU_POLY_OFFSET_OFFSET_CLAMP(draw->bias_enable ? draw->bias_clamp : 0));
    OUT_PKT4(ring, REG_A5XX_PC_RASTER_CNTL, 1);
-   OUT_RING(ring, 0);
+   OUT_RING(ring, rd_polygon_raster_cntl(draw->polygon_mode));
    OUT_PKT4(ring, REG_A5XX_GRAS_CL_CNTL, 1);
    OUT_RING(ring, A5XX_GRAS_CL_CNTL_ZERO_GB_SCALE_Z);
    /* Vulkan's provoking vertex is the first one (PC_PRIMITIVE_CNTL below). */
@@ -2599,9 +2764,9 @@ rd_gfx_draw(struct fd_ringbuffer *ring, struct rd_device *device,
 
    int32_t vertex_base = draw->indexed ? draw->vertex_offset : (int32_t)draw->first_vertex;
    rd_gfx_consts(ring, device, &gfx->vs, SB4_VS_SHADER, draw, draw->descriptors[0], vertex_base,
-                  render->view_index, true);
+                  render->view_index, true, load_static);
    rd_gfx_consts(ring, device, &gfx->fs, SB4_FS_SHADER, draw, draw->descriptors[1], 0,
-                  render->view_index, gmem_input_slot == UINT32_MAX);
+                  render->view_index, gmem_input_slot == UINT32_MAX, load_static);
 
    /* blending */
    uint32_t mrt_blend = 0;
@@ -2690,6 +2855,14 @@ rd_gfx_draw(struct fd_ringbuffer *ring, struct rd_device *device,
     * input attachment and coordinates after switching shaders, then draws. */
    if (gmem_input_slot != UINT32_MAX) {
       assert(!draw->indexed);
+      return true;
+   }
+   if (draw->indirect) {
+      if (rd_gfx_indirect_params(device, ring, draw) != VK_SUCCESS) {
+         vk_device_set_lost(&device->vk, "Radish indirect parameter allocation failed");
+         return false;
+      }
+      rd_gfx_draw_indirect(ring, draw);
       return true;
    }
    if (draw->indexed) {
@@ -3486,11 +3659,15 @@ rd_execute_render_direct(struct rd_device *device, const struct rd_render *rende
    struct fd_bo *timer_bo = batch ? NULL : rd_render_timer_prepare(device, ring, &timer_start,
       render->color_count && render->color[0].view ? render->color[0].view->vk.format : 0,
       width, height);
+   bool native_render = rd_render_native_indirect_supported(device, render);
    for (unsigned i = 0; i < ndraws; i++) {
       const struct rd_draw *recorded = util_dynarray_element(&render->draws, struct rd_draw, i);
       const struct rd_draw *draw = recorded;
       struct rd_draw indirect;
-      if (draw->indirect) {
+      bool native = native_render && draw->indirect;
+      if (draw->indirect && debug_get_option_draw_indirect_debug())
+         fprintf(stderr, "RADISH_DRAW_INDIRECT path=%s\n", native ? "native" : "cpu");
+      if (draw->indirect && !native) {
          indirect = *draw;
          result = rd_resolve_draw_indirect(device, &indirect);
          if (result != VK_SUCCESS)
@@ -3509,7 +3686,7 @@ rd_execute_render_direct(struct rd_device *device, const struct rd_render *rende
          OUT_RING(ring, 0x00000012);
          OUT_WFI5(ring);
       }
-      if (!draw->vertex_count || !draw->instance_count)
+      if (!native && (!draw->vertex_count || !draw->instance_count))
          continue;
       if (draw->indexed && (!draw->index_buffer || !draw->index_buffer->memory ||
                             !draw->index_buffer->memory->bo)) {
@@ -3542,6 +3719,10 @@ rd_execute_render_direct(struct rd_device *device, const struct rd_render *rende
          draw->pipeline == device->clear_pipeline ? RD_RENDER_DETAIL_CLEAR : RD_RENDER_DETAIL_DRAW, i);
       previous = rd_gfx_draw(ring, device, render, draw, &program_cache, emit_vp, UINT32_MAX) ?
          recorded : NULL;
+      if (vk_device_is_lost(&device->vk)) {
+         result = VK_ERROR_DEVICE_LOST;
+         break;
+      }
       rd_render_detail_end(ring, timer_bo, detail);
       if (queries && slots[i] >= 0)
          rd_sample_count(ring, device, counters, (slots[i] * 2 + 1) * 16);
@@ -3622,6 +3803,21 @@ rd_execute_render_direct(struct rd_device *device, const struct rd_render *rende
    return rd_render_resolves(device, render);
 }
 
+bool
+rd_render_native_indirect_supported(struct rd_device *device, const struct rd_render *render)
+{
+   if (device->trace || render->layers != 1 || render->view_mask || render->depth.view ||
+       render->stencil.view || render->color_count != 1 || !render->color[0].view ||
+       render->color[0].resolve || render->samples != VK_SAMPLE_COUNT_1_BIT ||
+       rd_render_needs_query_accounting(device, render))
+      return false;
+   util_dynarray_foreach(&render->draws, struct rd_draw, draw) {
+      if (draw->indirect && !rd_native_draw_supported(draw))
+         return false;
+   }
+   return true;
+}
+
 /* The queue already excludes layering, depth/stencil and resolves via
  * rd_render_exports_fence. The remaining work must be entirely GPU-side. */
 bool
@@ -3635,7 +3831,7 @@ rd_render_batch_supported(struct rd_device *device, const struct rd_render *rend
        rd_render_needs_query_accounting(device, render))
       return false;
    util_dynarray_foreach(&render->draws, struct rd_draw, draw) {
-      if (draw->indirect)
+      if (draw->indirect && !rd_native_draw_supported(draw))
          return false;
    }
    return true;
@@ -4016,6 +4212,7 @@ rd_gmem_draw_needs_idle(const struct rd_draw *previous, const struct rd_draw *dr
       memcmp(&previous->ds, &draw->ds, sizeof(draw->ds)) ||
       memcmp(&previous->cb, &draw->cb, sizeof(draw->cb)) ||
       previous->cull != draw->cull || previous->front != draw->front ||
+      previous->polygon_mode != draw->polygon_mode ||
       previous->bias_enable != draw->bias_enable ||
       previous->bias_constant != draw->bias_constant ||
       previous->bias_clamp != draw->bias_clamp || previous->bias_slope != draw->bias_slope ||
@@ -4224,6 +4421,8 @@ rd_try_gmem_fp16_subpasses(struct rd_device *device, const struct rd_render *src
    assert(src->gmem_subpass_role == RD_GMEM_SUBPASS_PRODUCER &&
           dst->gmem_subpass_role == RD_GMEM_SUBPASS_CONSUMER);
    unsigned draws = util_dynarray_num_elements(&src->draws, struct rd_draw);
+   if (rd_render_color_none(src) || rd_render_color_none(dst))
+      return VK_NOT_READY;
    if (!rd_gmem_enabled(device) || debug_get_option_gmem_stop() > 0 ||
        !device->gmem_size_valid || !device->gmem_base || (device->gmem_base & 0xfff) ||
        device->gmem_base >= (UINT64_C(1) << 49) ||
@@ -5875,7 +6074,8 @@ rd_execute_render_tiled_ds(struct rd_device *device, const struct rd_render *ren
             /* continue from what the scratch holds */
             segment.depth.load = segment.stencil.load = VK_ATTACHMENT_LOAD_OP_LOAD;
             for (unsigned i = 0; i < segment.color_count; i++)
-               segment.color[i].load = VK_ATTACHMENT_LOAD_OP_LOAD;
+               if (segment.color[i].load != VK_ATTACHMENT_LOAD_OP_NONE_KHR)
+                  segment.color[i].load = VK_ATTACHMENT_LOAD_OP_LOAD;
          }
          if (!last) {
             for (unsigned i = 0; i < segment.color_count; i++)

@@ -1081,7 +1081,7 @@ rd_async_queue_submit_supported(struct rd_device *device, struct vk_queue_submit
             continue;
          }
          util_dynarray_foreach(&recorded->render->draws, struct rd_draw, draw) {
-            if (draw->indirect) {
+            if (draw->indirect && !rd_render_native_indirect_supported(device, recorded->render)) {
                if (debug)
                   fprintf(stderr, "RADISH_ASYNC_SYNC_SKIP indirect-draw\n");
                return false;

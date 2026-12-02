@@ -66,6 +66,15 @@ require A506 hardware validation. Vertex storage-image writes/unsupported image
 operations are rejected; subgroup size control is compute-only with API size 16.
 Placed/reserved mappings (`VK_EXT_map_memory_placed`) are not supported.
 
+Graphics mode advertises `fillModeNonSolid` for line and point polygon
+rasterization. Wide lines and large points remain unadvertised. A506 pixel
+validation is still required: run
+`python3 src/freedreno/tests/radish_polygon_mode_test.py --build /path/to/host-build`
+for host state checks, and
+`python3 src/freedreno/tests/radish_polygon_mode_probe.py --icd-json /path/to/staged/radish_icd.aarch64.json`
+on the device for fill/line/point, winding/culling, primary/secondary recording,
+and sysmem/GMEM pixel checks.
+
 Input attachments occupy texture slots 16–19. `TPL1_FS_TEX_COUNT` is an unsigned
 32-bit register in `src/freedreno/registers/adreno/a5xx.xml` (offset `0xe750`),
 included by `src/freedreno/common/fd5_hw.h`; 20 is representable without truncation.
@@ -128,6 +137,7 @@ values; a running compositor can also be switched to bypass with a marker file
 | `RADISH_GFX_CACHE` | `1` | `0`: `cache = VK_NULL_HANDLE` in [`rd_CreateGraphicsPipelines`](src/freedreno/radish/rd_graphics.c); `rd_pipeline_cache_restore` / `rd_pipeline_cache_store` |
 | `RADISH_GFX_CACHE_DEBUG` | `0` | `RADISH_GFX_CACHE stage=… enabled=… hit=…`: [`rd_gfx_compile`](src/freedreno/radish/rd_graphics.c) |
 | `RADISH_GFX_PUSH_RANGES` | `1` | upload only the push-constant range declared for each vertex or fragment stage; `0` restores full uploads for comparison |
+| `RADISH_GFX_CONST_REUSE` | `1` | retain immutable shader constants across consecutive same-pipeline draws; `0` re-uploads them for comparison; dynamic draw constants still refresh |
 | `RADISH_QUERY_FREE_RENDER` | `1` | allow the query-free render fast path |
 | `RADISH_RENDER_BATCH` | `0` | `1`: combine consecutive query-free color-only renders into one GPU submit when async sync is enabled |
 | `RADISH_RENDER_BATCH_DEBUG` | `0` | log batched render groups |
@@ -162,6 +172,8 @@ values; a running compositor can also be switched to bypass with a marker file
 | `RADISH_COMPUTE_TAIL_FENCE` | `0` | request a fence fd only on the final batch of an eligible direct compute dispatch at the end of a non-async submit |
 | `RADISH_NATIVE_INDIRECT` | `0` | experimental: execute eligible short, barrier-free SSBO indirect compute kernels without CPU argument readback; opt-in pending broader workload validation |
 | `RADISH_NATIVE_INDIRECT_DEBUG` | `0` | log native/CPU indirect selection and execution result; diagnostics only |
+| `RADISH_NATIVE_DRAW_INDIRECT` | `0` | experimental GPU-native indexed/nonindexed indirect drawing for eligible query-free color-only sysmem renders; unsupported renders use CPU resolution |
+| `RADISH_DRAW_INDIRECT_DEBUG` | `0` | log native/CPU indirect draw selection; diagnostics only |
 | `RADISH_SUBMIT_DIAG` | `0` | per-submit CPU summary: async selection, fence outcomes, command time, and submit/wait costs |
 | `RADISH_SUBMIT_DIAG_EVERY` | `1` | log only every Nth submit when `RADISH_SUBMIT_DIAG` is on |
 | `RADISH_PENDING_KERNEL_WAIT` | `1` | where supported, sleep in the kernel until a binary fence is installed, without waiting for GPU completion; `0` uses the legacy fallback |

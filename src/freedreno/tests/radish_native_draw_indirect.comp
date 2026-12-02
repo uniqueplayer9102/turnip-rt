@@ -1,0 +1,12 @@
+#version 450
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { uint words[]; } source;
+layout(set = 0, binding = 1, std430) writeonly buffer Arguments { uint words[]; } arguments;
+void main()
+{
+   // The host supplies only valid Vulkan draw records, including zero counts.
+   // Copy padding too, so readback can distinguish a complete GPU write from
+   // stale data or an incorrectly addressed producer descriptor.
+   for (uint i = 0u; i < 48u; ++i)
+      arguments.words[i] = source.words[i];
+}

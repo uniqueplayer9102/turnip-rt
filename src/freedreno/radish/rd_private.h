@@ -310,6 +310,9 @@ struct rd_render_attachment {
    VkAttachmentLoadOp load;
    VkAttachmentStoreOp store;
    VkClearValue clear;
+   /* Original render-pass-wide intent, before common subpass lowering. These
+    * are policy only: a later subpass must still retain earlier draw values. */
+   bool load_none, store_none;
 };
 struct rd_draw {
    struct rd_pipeline *pipeline;
@@ -328,6 +331,7 @@ struct rd_draw {
    VkRect2D scissor;
    VkCullModeFlags cull;
    VkFrontFace front;
+   VkPolygonMode polygon_mode;
    struct vk_depth_stencil_state ds;
    struct vk_color_blend_state cb;
    bool bias_enable;
@@ -374,6 +378,8 @@ struct rd_render {
    struct rd_descriptor_block *descriptor_blocks;
    enum rd_gmem_subpass_role gmem_subpass_role;
    bool descriptor_arena, gmem_discard;
+   /* Includes input-only attachments, and survives layer/timestamp replay. */
+   bool sysmem_none;
 };
 struct rd_query_command {
    struct rd_query_pool *pool;
@@ -524,6 +530,7 @@ VkResult rd_execute_render(struct rd_device *device, const struct rd_render *ren
 VkResult rd_try_gmem_fp16_subpasses(struct rd_device *device, const struct rd_render *src,
                                     const struct rd_render *dst, struct rd_submit_window *window);
 bool rd_render_batch_supported(struct rd_device *device, const struct rd_render *render);
+bool rd_render_native_indirect_supported(struct rd_device *device, const struct rd_render *render);
 VkResult rd_execute_render_batch(struct rd_device *device, const struct rd_command *commands,
                                  unsigned count, struct rd_submit_window *window);
 VkResult rd_finish_window_submit(struct rd_device *device,

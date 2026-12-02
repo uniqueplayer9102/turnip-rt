@@ -136,6 +136,11 @@ if with_radish_vk
     args : [files('tests/radish_indirect_packet_test.py'), '--build', meson.project_build_root()],
     suite : ['freedreno', 'radish'],
   )
+  test('radish-polygon-mode',
+    prog_python,
+    args : [files('tests/radish_polygon_mode_test.py'), '--build', meson.project_build_root()],
+    suite : ['freedreno', 'radish'],
+  )
   test('radish-validator-properties',
     prog_python,
     args : files('tests/radish_validator_property_test.py'),
