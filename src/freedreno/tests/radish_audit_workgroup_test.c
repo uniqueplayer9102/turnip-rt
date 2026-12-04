@@ -15,5 +15,8 @@ int main(void)
    uint64_t count = 1;
    for (unsigned i = 0; i < 3; i++) count *= valid[i];
    assert(count == 256);
+   const uint32_t depth64[3] = {1, 1, 64}, depth65[3] = {1, 1, 65};
+   assert(rd_subgroup_workgroup_valid(0, depth64, 256));
+   assert(!rd_subgroup_workgroup_valid(0, depth65, 256));
    return 0;
 }

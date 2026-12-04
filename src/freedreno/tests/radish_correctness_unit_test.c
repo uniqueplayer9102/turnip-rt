@@ -65,6 +65,7 @@ struct rd_query_slot {
 };
 struct rd_query_pool {
    struct { VkQueryType query_type; uint32_t query_count; } vk;
+   uint32_t value_count;
    mtx_t mutex;
    cnd_t condition;
    struct rd_query_slot slots[8];
@@ -110,6 +111,7 @@ static uint64_t next_start, next_end;
 static int prep_error;
 static unsigned prep_calls, deleted_bos;
 static struct fd_bo border_bo;
+static uint64_t border_storage[16384 / sizeof(uint64_t)];
 #define FD_BO_PREP_READ 1
 #define FD_BO_GPUREADONLY 1
 #define OUT_WFI5(ring) ((void)(ring))
@@ -121,7 +123,7 @@ static struct fd_bo *fd_bo_new(void *fd, unsigned size, unsigned flags, const ch
 {
    (void)fd; (void)size; (void)flags; (void)name; return &border_bo;
 }
-static void *fd_bo_map(struct fd_bo *bo) { (void)bo; return NULL; }
+static void *fd_bo_map(struct fd_bo *bo) { return bo->map; }
 static void fd_bo_del(struct fd_bo *bo) { (void)bo; deleted_bos++; }
 static uint64_t fd_bo_get_iova(struct fd_bo *bo) { (void)bo; return 8192; }
 static unsigned fd_bo_size(struct fd_bo *bo) { (void)bo; return 16384; }
@@ -171,13 +173,39 @@ typedef struct nir_mem_access_size_align {
    enum nir_mem_access_shift_method shift;
 } nir_mem_access_size_align;
 #include "subword_under_test.h"
-#include "blit_src_under_test.h"
+#include "format_features_under_test.h"
 
 struct vk_device_extension_table {
    bool KHR_swapchain, KHR_incremental_present, GOOGLE_display_timing;
    bool KHR_swapchain_maintenance1, EXT_swapchain_maintenance1;
 };
 #include "device_extensions_under_test.h"
+#include "sampler_info_under_test.h"
+
+static void test_sampler_info(void)
+{
+   VkSamplerCreateInfo info = { .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+   assert(rd_sampler_pnext_supported(&info, false));
+   VkSamplerReductionModeCreateInfo reduction = {
+      .sType = VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO,
+   };
+   info.pNext = &reduction;
+   assert(!rd_sampler_pnext_supported(&info, true));
+   VkSamplerCustomBorderColorCreateInfoEXT custom = {
+      .sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT,
+   };
+   info.pNext = &custom;
+   assert(!rd_sampler_pnext_supported(&info, true));
+   VkSamplerYcbcrConversionInfo ycbcr = {
+      .sType = VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO,
+   };
+   info.pNext = &ycbcr;
+   assert(!rd_sampler_pnext_supported(&info, false));
+   ycbcr.pNext = &reduction;
+   assert(!rd_sampler_pnext_supported(&info, true));
+   ycbcr.pNext = NULL;
+   assert(rd_sampler_pnext_supported(&info, true));
+}
 
 struct rd_image_level { VkDeviceSize array_pitch; };
 struct vk_image {
@@ -210,8 +238,115 @@ static unsigned u_minify(unsigned value, unsigned levels)
 
 enum vk_sync_flags { VK_SYNC_IS_TIMELINE = 1 };
 struct vk_sync { enum vk_sync_flags flags; };
-struct vk_sync_wait { struct vk_sync *sync; };
+struct vk_sync_wait { struct vk_sync *sync; uint64_t wait_value; };
 #include "sync_waits_under_test.h"
+
+struct vk_queue_submit { uint32_t wait_count; const struct vk_sync_wait *waits; };
+static int export_fds[4], export_fail_at = -1, export_error_fd = -1;
+static int merge_failure, merged_inputs[4][2], closed_fds[8];
+static unsigned export_calls, merge_calls, close_calls;
+static VkResult rd_export_sync_file_at_value(struct rd_device *device, struct vk_sync *sync,
+                                             uint64_t value, int *fd_out)
+{
+   (void)device; (void)sync; (void)value;
+   unsigned index = export_calls++;
+   assert(index < ARRAY_SIZE(export_fds));
+   if ((int)index == export_fail_at) {
+      *fd_out = export_error_fd;
+      return VK_ERROR_FEATURE_NOT_PRESENT;
+   }
+   *fd_out = export_fds[index];
+   return VK_SUCCESS;
+}
+static int test_close(int fd)
+{
+   assert(close_calls < ARRAY_SIZE(closed_fds));
+   closed_fds[close_calls++] = fd;
+   return 0;
+}
+static int test_merge(const char *name, int a, int b)
+{
+   (void)name;
+   assert(merge_calls < ARRAY_SIZE(merged_inputs));
+   merged_inputs[merge_calls][0] = a;
+   merged_inputs[merge_calls][1] = b;
+   merge_calls++;
+   return merge_failure ? -1 : (int)(99 + merge_calls);
+}
+#define close test_close
+#define sync_merge test_merge
+#include "export_waits_under_test.h"
+#undef close
+#undef sync_merge
+
+static void reset_export_waits(void)
+{
+   memset(export_fds, 0, sizeof(export_fds));
+   memset(merged_inputs, 0, sizeof(merged_inputs));
+   memset(closed_fds, 0, sizeof(closed_fds));
+   export_fail_at = export_error_fd = -1;
+   merge_failure = 0;
+   export_calls = merge_calls = close_calls = 0;
+}
+
+static void test_export_waits(void)
+{
+   struct rd_device device = {0};
+   struct vk_sync_wait waits[3] = {0};
+   struct vk_queue_submit submit = { .waits = waits };
+   int fd = -1;
+
+   reset_export_waits();
+   assert(rd_export_waits(&device, &submit, &fd) == VK_SUCCESS);
+   assert(fd == -1 && !export_calls && !merge_calls && !close_calls);
+
+   reset_export_waits();
+   submit.wait_count = 1;
+   export_fds[0] = 10;
+   assert(rd_export_waits(&device, &submit, &fd) == VK_SUCCESS);
+   assert(fd == 10 && export_calls == 1 && !merge_calls && !close_calls);
+
+   reset_export_waits();
+   submit.wait_count = 2;
+   export_fds[0] = -1;
+   export_fds[1] = 11;
+   assert(rd_export_waits(&device, &submit, &fd) == VK_SUCCESS);
+   assert(fd == 11 && export_calls == 2 && !merge_calls && !close_calls);
+
+   reset_export_waits();
+   submit.wait_count = 3;
+   export_fds[0] = 10;
+   export_fds[1] = 11;
+   export_fds[2] = 12;
+   fd = -1;
+   assert(rd_export_waits(&device, &submit, &fd) == VK_SUCCESS);
+   assert(fd == 101 && export_calls == 3 && merge_calls == 2 && close_calls == 4);
+   const int merges[2][2] = {{10, 11}, {100, 12}};
+   const int closes[4] = {10, 11, 100, 12};
+   assert(!memcmp(merged_inputs, merges, sizeof(merges)));
+   assert(!memcmp(closed_fds, closes, sizeof(closes)));
+
+   reset_export_waits();
+   export_fds[0] = 10;
+   export_fail_at = 1;
+   export_error_fd = 99;
+   fd = -1;
+   assert(rd_export_waits(&device, &submit, &fd) == VK_ERROR_FEATURE_NOT_PRESENT);
+   assert(fd == -1 && export_calls == 2 && !merge_calls && close_calls == 2);
+   const int export_closes[2] = {99, 10};
+   assert(!memcmp(closed_fds, export_closes, sizeof(export_closes)));
+
+   reset_export_waits();
+   submit.wait_count = 2;
+   export_fds[0] = 10;
+   export_fds[1] = 11;
+   merge_failure = 1;
+   assert(rd_export_waits(&device, &submit, &fd) == VK_ERROR_FEATURE_NOT_PRESENT);
+   assert(fd == -1 && export_calls == 2 && merge_calls == 1 && close_calls == 2);
+   const int merge_closes[2] = {10, 11};
+   assert(!memcmp(closed_fds, merge_closes, sizeof(merge_closes)));
+}
+
 #include "sync_policy_under_test.h"
 
 #define RD_MAX_VERTEX_ATTRIBUTES 16
@@ -236,8 +371,31 @@ static void test_indirect_ranges(void)
       assert(rd_indirect_range_valid(2 * cmd + 4, 0, 2, cmd + 4, cmd));
       assert(!rd_indirect_range_valid(2 * cmd + 3, 0, 2, cmd + 4, cmd));
    }
+
+   uint32_t offsets[2];
+   rd_indirect_draw_base_offsets(false, offsets);
+   assert(offsets[0] == offsetof(VkDrawIndirectCommand, firstVertex));
+   assert(offsets[1] == offsetof(VkDrawIndirectCommand, firstInstance));
+   assert(offsets[0] == 8 && offsets[1] == 12);
+   rd_indirect_draw_base_offsets(true, offsets);
+   assert(offsets[0] == offsetof(VkDrawIndexedIndirectCommand, vertexOffset));
+   assert(offsets[1] == offsetof(VkDrawIndexedIndirectCommand, firstInstance));
+   /* firstIndex is at byte 8, but is not a shader/VFD base parameter. */
+   assert(offsets[0] == 12 && offsets[1] == 16);
 }
 #include "query_range_under_test.h"
+#include "dispatch_grid_under_test.h"
+
+static void test_dispatch_grid(void)
+{
+   assert(rd_dispatch_grid_valid(0, 0, 0));
+   assert(rd_dispatch_grid_valid(65535, 65535, 65535));
+   assert(!rd_dispatch_grid_valid(65536, 0, 0));
+   assert(!rd_dispatch_grid_valid(0, 65536, 0));
+   assert(!rd_dispatch_grid_valid(0, 0, 65536));
+   assert(!rd_dispatch_grid_valid(0, 1, UINT32_MAX));
+   assert(!rd_dispatch_grid_valid(UINT32_MAX, UINT32_MAX, UINT32_MAX));
+}
 
 #include "ycbcr_conversion_state_under_test.h"
 struct rd_binding { uint32_t slot, count, binding, immutable_offset; VkDescriptorType type; };
@@ -269,6 +427,8 @@ static void test_partial_mapping(void)
    assert(rd_mapped_range_size(&mem, &range, &size) && size == 2048);
    range.size = 128;
    assert(rd_mapped_range_size(&mem, &range, &size) && size == 128);
+   range.size = 0;
+   assert(!rd_mapped_range_size(&mem, &range, &size));
    range.size = 2049;
    assert(!rd_mapped_range_size(&mem, &range, &size));
    range.offset = 0;
@@ -579,11 +739,20 @@ static void test_gmem_subpasses(void)
    local_read_prototype = false;
 }
 
+struct vk_device {
+   struct { bool occlusionQueryPrecise; } enabled_features;
+};
 struct rd_command_buffer {
-   struct { VkCommandBufferLevel level; VkResult error; } vk;
+   struct {
+      VkCommandBufferLevel level;
+      VkResult error;
+      struct { struct vk_device *device; } base;
+   } vk;
    uint32_t push[RD_MAX_PUSH_CONSTANTS_SIZE / 4];
    uint32_t gfx_push[RD_MAX_PUSH_CONSTANTS_SIZE / 4];
    struct rd_render *render;
+   struct rd_query_pool *occlusion_pool;
+   uint32_t occlusion_query;
    bool render_continue;
    uint32_t inherit_color_count, inherit_view_mask;
    struct rd_command recorded[2];
@@ -604,12 +773,13 @@ struct vk_pipeline_layout {
    uint32_t set_count;
    const struct vk_descriptor_set_layout *set_layouts[RD_MAX_SETS];
    uint32_t push_range_count;
-   VkPushConstantRange push_ranges[4];
+   VkPushConstantRange push_ranges[6];
 };
 
 typedef struct { unsigned sampler_index; } nir_tex_instr;
 struct rd_resource_lower { struct rd_nir_resource_usage *usage; };
 #include "sampler_slots_under_test.h"
+#include "resource_element_under_test.h"
 
 static struct rd_command *rd_command_append(struct rd_command_buffer *command,
                                             enum rd_command_type type)
@@ -626,11 +796,16 @@ static struct rd_command *rd_command_append(struct rd_command_buffer *command,
 #define RD_MAX_RTS 8
 static struct rd_render *rd_render_new(struct rd_command_buffer *cmd) { (void)cmd; return NULL; }
 static unsigned clears;
+static bool clear_fail;
 static bool rd_render_add_clear(struct rd_command_buffer *cmd, struct rd_render *render,
    VkRect2D rect, int color, VkImageAspectFlags aspects, VkClearValue value, uint32_t first, uint32_t count)
 {
-   (void)cmd; (void)render; (void)rect; (void)color; (void)aspects; (void)value; (void)first; (void)count;
+   (void)render; (void)rect; (void)color; (void)aspects; (void)value; (void)first; (void)count;
    clears++;
+   if (clear_fail) {
+      cmd->vk.error = VK_ERROR_OUT_OF_HOST_MEMORY;
+      return false;
+   }
    return true;
 }
 /* The recorder tests below use R8_UNORM images with all required features. */
@@ -669,6 +844,15 @@ static void test_render_bounds(void)
    cmd.vk.error = VK_SUCCESS;
    rd_CmdClearAttachments(handle, 1, &color, 1, &rect);
    assert(clears == 2 && cmd.vk.error == VK_SUCCESS);
+
+   /* Stop at the first failed clear instead of appending later attachments. */
+   render.continued = false;
+   cmd.vk.error = VK_SUCCESS;
+   clear_fail = true;
+   const VkClearAttachment pair[] = {color, color};
+   rd_CmdClearAttachments(handle, 2, pair, 1, &rect);
+   assert(clears == 3 && cmd.vk.error == VK_ERROR_OUT_OF_HOST_MEMORY);
+   clear_fail = false;
 
    struct vk_image image = { .extent = {32,16,1}, .aspects = VK_IMAGE_ASPECT_COLOR_BIT,
                              .mip_levels = 3, .array_layers = 4 };
@@ -784,6 +968,45 @@ static void test_render_timestamps(void)
    VkCommandBuffer handle = RD_TEST_HANDLE(VkCommandBuffer, &cmd);
    rd_CmdWriteTimestamp2(handle, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, 3);
    assert(cmd.vk.error != VK_SUCCESS && !render.queries.size);
+   cmd.render = NULL;
+   cmd.render_continue = true;
+   cmd.inherit_view_mask = 3;
+   rd_CmdWriteTimestamp2(handle, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, 3);
+   assert(cmd.vk.error != VK_SUCCESS && !render.queries.size);
+   cmd.render = &render;
+   cmd.render_continue = false;
+   cmd.inherit_view_mask = 0;
+   cmd.vk.error = VK_SUCCESS;
+   rd_CmdWriteTimestamp2(handle, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, 2);
+   assert(cmd.vk.error == VK_SUCCESS && render.queries.size == sizeof(struct rd_render_query));
+   occ = (struct rd_query_pool) { .vk = {VK_QUERY_TYPE_OCCLUSION, 2} };
+   VkQueryPool occlusion = RD_TEST_HANDLE(VkQueryPool, &occ);
+   rd_CmdBeginQuery(handle, occlusion, 1, 0);
+   assert(cmd.vk.error != VK_SUCCESS && !cmd.occlusion_pool);
+   cmd.vk.error = VK_SUCCESS;
+   rd_CmdEndQuery(handle, occlusion, 1);
+   assert(cmd.vk.error != VK_SUCCESS && !cmd.occlusion_pool);
+   cmd.vk.error = VK_SUCCESS;
+   struct vk_device query_device = {0};
+   cmd.vk.base.device = &query_device;
+   rd_CmdBeginQuery(handle, occlusion, 0, VK_QUERY_CONTROL_PRECISE_BIT);
+   assert(cmd.vk.error == VK_ERROR_FEATURE_NOT_PRESENT && !cmd.occlusion_pool);
+   cmd.vk.error = VK_SUCCESS;
+   query_device.enabled_features.occlusionQueryPrecise = true;
+   rd_CmdBeginQuery(handle, occlusion, 0, (VkQueryControlFlags)0x80000000u);
+   assert(cmd.vk.error == VK_ERROR_FEATURE_NOT_PRESENT && !cmd.occlusion_pool);
+   cmd.vk.error = VK_SUCCESS;
+   rd_CmdBeginQuery(handle, occlusion, 0, 0);
+   assert(cmd.vk.error == VK_SUCCESS && cmd.occlusion_pool == &occ && !cmd.occlusion_query);
+   rd_CmdEndQuery(handle, occlusion, 0);
+   assert(cmd.vk.error == VK_SUCCESS && !cmd.occlusion_pool);
+   rd_CmdBeginQuery(handle, occlusion, 0, VK_QUERY_CONTROL_PRECISE_BIT);
+   assert(cmd.vk.error == VK_SUCCESS && cmd.occlusion_pool == &occ);
+   rd_CmdEndQuery(handle, occlusion, 0);
+   assert(cmd.vk.error == VK_SUCCESS && !cmd.occlusion_pool);
+   /* Discard the occlusion begin/end ops added above, but keep the
+    * timestamp fixture the execution mock below expects: re-record it. */
+   render.queries.size = 0;
    cmd.vk.error = VK_SUCCESS;
    rd_CmdWriteTimestamp2(handle, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, 2);
    assert(cmd.vk.error == VK_SUCCESS && render.queries.size == sizeof(struct rd_render_query));
@@ -868,13 +1091,15 @@ static void test_push_constants(void)
 {
    const VkShaderStageFlags graphics = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
    struct vk_pipeline_layout layout = {
-      .push_range_count = 4,
+      .push_range_count = 6,
       .push_ranges = {
          { .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT, .offset = 4, .size = 8 },
          { .stageFlags = VK_SHADER_STAGE_VERTEX_BIT, .offset = 0, .size = 12 },
          { .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
            .offset = RD_MAX_PUSH_CONSTANTS_SIZE - 4, .size = 4 },
          { .stageFlags = VK_SHADER_STAGE_TASK_BIT_EXT, .offset = 0, .size = 4 },
+         { .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = 4 },
+         { .stageFlags = VK_SHADER_STAGE_GEOMETRY_BIT, .offset = 0, .size = 4 },
       },
    };
    struct rd_command_buffer command = {0};
@@ -911,6 +1136,21 @@ static void test_push_constants(void)
    /* Task-only stages have no radish pipeline, so the request must not succeed silently. */
    command.vk.error = VK_SUCCESS;
    rd_CmdPushConstants(cmd, pipeline_layout, VK_SHADER_STAGE_TASK_BIT_EXT, 0, 4, values);
+   assert(command.vk.error == VK_ERROR_FEATURE_NOT_PRESENT);
+   assert(!command.push[0] && !command.gfx_push[0]);
+
+   /* Even fully covered mixed requests must not silently drop a stage. */
+   command.vk.error = VK_SUCCESS;
+   rd_CmdPushConstants(cmd, pipeline_layout,
+                       VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_TASK_BIT_EXT,
+                       0, 4, values);
+   assert(command.vk.error == VK_ERROR_FEATURE_NOT_PRESENT);
+   assert(!command.push[0] && !command.gfx_push[0]);
+
+   command.vk.error = VK_SUCCESS;
+   rd_CmdPushConstants(cmd, pipeline_layout,
+                       VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_GEOMETRY_BIT,
+                       0, 4, values);
    assert(command.vk.error == VK_ERROR_FEATURE_NOT_PRESENT);
    assert(!command.push[0] && !command.gfx_push[0]);
 }
@@ -1084,10 +1324,14 @@ static void test_draw_descriptor_set_generations(void)
 struct rd_image_transfer {
    struct rd_image *src_image, *dst_image;
    struct rd_buffer *src_buffer, *dst_buffer;
+   VkDeviceSize row_bytes, dst_offset, dst_row_pitch, dst_slice_pitch;
+   uint32_t rows, slices, lane_step, texel_size;
+   uint8_t clear[16];
 };
 #define vk_format_is_compressed(f) (0)
 #define vk_format_is_depth_or_stencil(f) (0)
 #include "copy_side_under_test.h"
+#include "image_clear_under_test.h"
 
 static void test_copy_side(void)
 {
@@ -1121,6 +1365,100 @@ static void test_copy_side(void)
 
    image.native_layout.tile_mode = 1;
    assert(!rd_image_copy_side(&transfer, true, &mem, &offset, &size));
+}
+
+static void test_transfer_bounds(void)
+{
+   struct rd_image_transfer transfer = {
+      .row_bytes = 64, .rows = 4, .slices = 2,
+   };
+   assert(rd_image_transfer_bounds(0, 64, 256, &transfer, 1024, 0, 0));
+   assert(rd_image_transfer_bounds(512, 64, 256, &transfer, 1024, 0, 0));
+   assert(!rd_image_transfer_bounds(513, 64, 256, &transfer, 1024, 0, 0));
+   assert(!rd_image_transfer_bounds(1025, 64, 256, &transfer, 1024, 0, 0));
+
+   transfer.slices = 1;
+   assert(rd_image_transfer_bounds(0, 64, UINT64_MAX, &transfer, 256, 0, 0));
+   assert(!rd_image_transfer_bounds(0, 65, 0, &transfer, 256, 0, 0));
+   transfer.rows = 0;
+   assert(!rd_image_transfer_bounds(0, 64, 0, &transfer, 256, 0, 0));
+   transfer.rows = 1;
+   transfer.row_bytes = 0;
+   assert(!rd_image_transfer_bounds(0, 64, 0, &transfer, 256, 0, 0));
+
+   transfer = (struct rd_image_transfer) {
+      .row_bytes = 64, .rows = 1, .slices = 2,
+   };
+   assert(rd_image_transfer_bounds(0, 64, 256, &transfer, 320, 0, 0));
+   assert(!rd_image_transfer_bounds(0, 64, 256, &transfer, 319, 0, 0));
+   transfer.slices = 0;
+   assert(!rd_image_transfer_bounds(0, 64, 256, &transfer, 320, 0, 0));
+
+   /* Four one-byte lanes at stride four need sixteen bytes, not four. */
+   transfer = (struct rd_image_transfer) {
+      .row_bytes = 4, .rows = 1, .slices = 1, .lane_step = 1,
+   };
+   assert(rd_image_transfer_bounds(0, 0, 0, &transfer, 16, 4, 3));
+   assert(!rd_image_transfer_bounds(0, 0, 0, &transfer, 15, 4, 3));
+}
+
+static void test_image_clear_cpu(void)
+{
+   uint8_t data[2048], expected[2048];
+   struct rd_image_transfer transfer = {
+      .row_bytes = 12, .rows = 2, .slices = 2,
+      .dst_row_pitch = 20, .dst_slice_pitch = 48, .texel_size = 4,
+      .clear = {1, 2, 3, 4},
+   };
+   memset(data, 0xcd, sizeof(data));
+   memset(expected, 0xcd, sizeof(expected));
+   for (uint32_t z = 0; z < transfer.slices; z++)
+      for (uint32_t y = 0; y < transfer.rows; y++)
+         for (unsigned x = 0; x < transfer.row_bytes; x++)
+            expected[z * transfer.dst_slice_pitch + y * transfer.dst_row_pitch + x] =
+               transfer.clear[x % transfer.texel_size];
+   assert(rd_image_clear_cpu(data, &transfer) == 4);
+   assert(!memcmp(data, expected, sizeof(data)));
+
+   /* Contiguous rows and slices coalesce into one patterned block. */
+   memset(data, 0xcd, sizeof(data));
+   memset(expected, 0xcd, sizeof(expected));
+   for (unsigned x = 0; x < 96; x++)
+      expected[x] = transfer.clear[x % 4];
+   transfer.row_bytes = 8;
+   transfer.rows = 4;
+   transfer.slices = 3;
+   transfer.dst_row_pitch = 8;
+   transfer.dst_slice_pitch = 32;
+   assert(rd_image_clear_cpu(data, &transfer) == 1);
+   assert(!memcmp(data, expected, sizeof(data)));
+
+   /* Uniform rows use memset without touching pitch or slice padding. */
+   memset(data, 0xcd, sizeof(data));
+   memset(expected, 0xcd, sizeof(expected));
+   memset(transfer.clear, 0x5a, sizeof(transfer.clear));
+   transfer.row_bytes = 8;
+   transfer.rows = transfer.slices = 2;
+   transfer.dst_row_pitch = 12;
+   transfer.dst_slice_pitch = 32;
+   for (uint32_t z = 0; z < 2; z++)
+      for (uint32_t y = 0; y < 2; y++)
+         memset(expected + z * 32 + y * 12, 0x5a, 8);
+   assert(rd_image_clear_cpu(data, &transfer) == 4);
+   assert(!memcmp(data, expected, sizeof(data)));
+
+   /* Exercise the patterned block's tail beyond 1024 bytes. */
+   memset(data, 0xcd, sizeof(data));
+   memset(expected, 0xcd, sizeof(expected));
+   for (unsigned i = 0; i < 16; i++)
+      transfer.clear[i] = i;
+   transfer.row_bytes = 1040;
+   transfer.rows = transfer.slices = 1;
+   transfer.texel_size = 16;
+   for (unsigned x = 0; x < 1040; x++)
+      expected[x] = transfer.clear[x % 16];
+   assert(rd_image_clear_cpu(data, &transfer) == 2);
+   assert(!memcmp(data, expected, sizeof(data)));
 }
 
 struct fd_cmd_sp { struct fd_bo *ring_bo; unsigned size; };
@@ -1254,6 +1592,43 @@ static void test_descriptor_span(void)
    assert(!rd_descriptor_span_valid(&layout, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3));
    assert(!rd_descriptor_span_valid(&layout, 7, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 0));
    assert(rd_descriptor_span_valid(&layout, 6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 0));
+
+   const struct rd_set_layout gapped = {
+      .descriptor_count = 5, .binding_count = 2,
+      .bindings = {
+         { .slot = 1, .count = 2, .type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE },
+         { .slot = 3, .count = 2, .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER },
+      },
+   };
+   assert(!rd_descriptor_span_valid(&gapped, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1));
+   assert(rd_descriptor_span_valid(&gapped, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2));
+   assert(!rd_descriptor_span_valid(&gapped, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 3));
+   assert(rd_descriptor_span_valid(&gapped, 3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2));
+
+   struct vk_sampler_state sampler_states[2] = {0};
+   struct rd_set_layout lookup = {
+      .descriptor_count = 5, .binding_count = 3, .immutable_count = 2,
+      .immutable_sampler_states = sampler_states,
+      .bindings = {
+         { .slot = 0, .count = 1, .binding = 4, .type = VK_DESCRIPTOR_TYPE_SAMPLER,
+           .immutable_offset = 0 },
+         { .slot = 2, .count = 1, .binding = 8,
+           .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .immutable_offset = 1 },
+         { .slot = 4, .count = 1, .binding = 12,
+           .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .immutable_offset = UINT32_MAX },
+      },
+   };
+   assert(rd_find_binding(&lookup, 4) == &lookup.bindings[0]);
+   assert(rd_find_binding(&lookup, 8) == &lookup.bindings[1]);
+   assert(rd_find_binding(&lookup, 12) == &lookup.bindings[2]);
+   assert(!rd_find_binding(&lookup, 0) && !rd_find_binding(&lookup, 5) &&
+          !rd_find_binding(&lookup, 13));
+   assert(rd_immutable_sampler(&lookup, 0) == &sampler_states[0]);
+   assert(rd_immutable_sampler(&lookup, 2) == &sampler_states[1]);
+   assert(!rd_immutable_sampler(&lookup, 1) && !rd_immutable_sampler(&lookup, 3) &&
+          !rd_immutable_sampler(&lookup, 4) && !rd_immutable_sampler(&lookup, 5));
+   lookup.immutable_count = 0;
+   assert(!rd_immutable_sampler(&lookup, 0));
 }
 
 static void test_ycbcr_formats(void)
@@ -1304,6 +1679,19 @@ static void test_ycbcr_formats(void)
    assert(!rd_ycbcr_format_supported(VK_FORMAT_G16_B16R16_2PLANE_444_UNORM));
 }
 
+static void test_resource_element(void)
+{
+   uint32_t element = 5;
+   assert(rd_resource_element_add(&element, 7) && element == 12);
+   assert(rd_resource_element_add(&element, UINT32_MAX - 12) && element == UINT32_MAX);
+   assert(!rd_resource_element_add(&element, 1) && element == UINT32_MAX);
+   element = UINT32_MAX - 1;
+   assert(rd_resource_element_add(&element, 1) && element == UINT32_MAX);
+   assert(!rd_resource_element_add(&element, 2) && element == UINT32_MAX);
+   element = 0;
+   assert(rd_resource_element_add(&element, UINT32_MAX) && element == UINT32_MAX);
+}
+
 static void test_input_attachment_slots(void)
 {
    struct rd_set_layout set = {0};
@@ -1325,7 +1713,7 @@ static void test_input_attachment_slots(void)
       for (unsigned i = 0; i < 4; i++) {
          const struct rd_nir_resource_binding *entry = rd_pipeline_resource(&pipeline, 0, 1, i);
          assert(entry && entry->texture_slot == 16 + i);
-         assert(rd_mark_resource(&state, entry, 0, entry->texture_slot,
+         assert(rd_mark_resource(&state, entry, entry->texture_slot,
                                  &usage.textures, &usage.texture_count));
          assert(pipeline.texture_descriptors[16 + i] == entry->descriptor_slot);
       }
@@ -1360,16 +1748,23 @@ static void test_ycbcr_sampler_slots(void)
    nir_tex_instr tex = {0};
    const struct rd_nir_resource_binding *plain = rd_pipeline_resource(&pipeline, 0, 3, 0);
    assert(plain && plain->texture_slot == 0 && plain->sampler_slot == 0 && plain->plane_count == 1);
-   assert(rd_lower_texture_sampler(&tex, &lower, plain, 0, 0) && tex.sampler_index == 0);
-   assert(!rd_lower_texture_sampler(&tex, &lower, plain, 0, 1));
+   assert(rd_lower_texture_sampler(&tex, &lower, plain, 0) && tex.sampler_index == 0);
+   assert(!rd_lower_texture_sampler(&tex, &lower, plain, 1));
 
    const struct rd_nir_resource_binding *two = rd_pipeline_resource(&pipeline, 0, 2, 0);
    assert(two && two->texture_slot == 1 && two->sampler_slot == 1 && two->plane_count == 2);
    const struct rd_nir_resource_binding *separate = rd_pipeline_resource(&pipeline, 0, 1, 0);
    assert(separate && separate->texture_slot == UINT32_MAX && separate->sampler_slot == 2);
-   assert(rd_lower_texture_sampler(&tex, &lower, separate, 0, 0) && tex.sampler_index == 2);
+   assert(rd_lower_texture_sampler(&tex, &lower, separate, 0) && tex.sampler_index == 2);
    const struct rd_nir_resource_binding *three = rd_pipeline_resource(&pipeline, 0, 2, 1);
-   assert(three && three->texture_slot == 3 && three->sampler_slot == 3 && three->plane_count == 3);
+   assert(three && three->array_element == 1 && three->texture_slot == 3 &&
+          three->sampler_slot == 3 && three->plane_count == 3);
+   uint32_t texture_slot;
+   assert(rd_texture_resource_slot(two, 0, &texture_slot) && texture_slot == 1);
+   assert(rd_texture_resource_slot(two, 1, &texture_slot) && texture_slot == 2);
+   /* This entry is already array element 1: do not add its index again. */
+   assert(rd_texture_resource_slot(three, 0, &texture_slot) && texture_slot == 3);
+   assert(rd_texture_resource_slot(three, 2, &texture_slot) && texture_slot == 5);
 
    const struct rd_nir_resource_binding *converted[] = {two, three};
    for (unsigned i = 0; i < ARRAY_SIZE(converted); i++) {
@@ -1378,10 +1773,10 @@ static void test_ycbcr_sampler_slots(void)
       for (uint32_t p = 0; p < entry->plane_count; p++) {
          assert(pipeline.texture_descriptors[entry->texture_slot + p] == entry->descriptor_slot);
          assert(pipeline.texture_planes[entry->texture_slot + p] == p);
-         assert(rd_lower_texture_sampler(&tex, &lower, entry, 0, p));
+         assert(rd_lower_texture_sampler(&tex, &lower, entry, p));
          assert(tex.sampler_index == entry->sampler_slot);
       }
-      assert(!rd_lower_texture_sampler(&tex, &lower, entry, 0, entry->plane_count));
+      assert(!rd_lower_texture_sampler(&tex, &lower, entry, entry->plane_count));
    }
    assert(pipeline.resource_usage.samplers == 0xf && pipeline.resource_usage.sampler_count == 4);
    assert(pipeline.resource_usage.descriptors == 0xf);
@@ -1778,12 +2173,29 @@ static void test_descriptor_template_data(void)
 
 static void test_query_range(void)
 {
-   struct rd_query_pool pool = { .vk.query_count = 4 };
+   struct rd_query_pool pool = { .vk.query_count = 4, .value_count = 1 };
    assert(rd_query_range(&pool, 0, 1));
    assert(rd_query_range(&pool, 3, 1));
    assert(!rd_query_range(&pool, 4, 1));
    assert(!rd_query_range(&pool, 3, 2));
    assert(!rd_query_range(NULL, 0, 1));
+
+   size_t bytes = 1;
+   pool.vk.query_type = VK_QUERY_TYPE_OCCLUSION;
+   assert(rd_query_layout(&pool, 0, UINT64_MAX, 0, &bytes) && !bytes);
+   assert(rd_query_layout(&pool, 1, 0, 0, &bytes) && bytes == 4);
+   assert(rd_query_layout(&pool, 3, 16, VK_QUERY_RESULT_64_BIT, &bytes) && bytes == 40);
+   pool.value_count = 3;
+   assert(rd_query_layout(&pool, 2, 32,
+                          VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT,
+                          &bytes) && bytes == 64);
+   assert(!rd_query_layout(&pool, 2, 12, VK_QUERY_RESULT_64_BIT, &bytes));
+   assert(!rd_query_layout(&pool, 2, 8, 0, &bytes));
+   assert(!rd_query_layout(&pool, 2, SIZE_MAX & ~(size_t)3, 0, &bytes));
+   assert(!rd_query_layout(&pool, 1, 0, VK_QUERY_RESULT_PARTIAL_BIT |
+                          (VkQueryResultFlags)0x80000000u, &bytes));
+   pool.vk.query_type = VK_QUERY_TYPE_TIMESTAMP;
+   assert(!rd_query_layout(&pool, 1, 0, VK_QUERY_RESULT_PARTIAL_BIT, &bytes));
 }
 
 static void test_vertex_input(void)
@@ -1819,6 +2231,11 @@ static void test_vertex_input(void)
    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
    attribute.offset = 2048;
    assert(!rd_vertex_input_valid(&vi));
+   attribute.offset = 0;
+   attribute.format = VK_FORMAT_A8B8G8R8_SNORM_PACK32;
+   assert(!rd_vertex_input_valid(&vi));
+   attribute.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+   assert(rd_vertex_input_valid(&vi));
 }
 
 static void test_fence_export(void)
@@ -1875,8 +2292,8 @@ static void test_compute_tail_batch(void)
 static void test_sync_waits(void)
 {
    struct vk_sync binary = {0}, timeline = {VK_SYNC_IS_TIMELINE};
-   struct vk_sync_wait binary_first[] = {{&binary}, {&timeline}};
-   struct vk_sync_wait timeline_first[] = {{&timeline}, {&binary}};
+   struct vk_sync_wait binary_first[] = {{&binary, 0}, {&timeline, 0}};
+   struct vk_sync_wait timeline_first[] = {{&timeline, 0}, {&binary, 0}};
    assert(vk_sync_waits_have_timeline(2, binary_first));
    assert(vk_sync_waits_have_timeline(2, timeline_first));
    assert(!vk_sync_waits_have_timeline(1, binary_first));
@@ -1912,11 +2329,62 @@ static void test_device_extensions(void)
    assert(!extensions.KHR_swapchain_maintenance1 && !extensions.EXT_swapchain_maintenance1);
 }
 
-static void test_blit_src(void)
+static void test_format_features(void)
 {
    assert(!rd_image_required_blit_src(VK_FORMAT_D16_UNORM));
    assert(!rd_image_required_blit_src(VK_FORMAT_D32_SFLOAT));
    assert(rd_image_required_blit_src(VK_FORMAT_R8G8B8A8_UNORM));
+   assert(rd_image_required_blit_src(VK_FORMAT_B10G11R11_UFLOAT_PACK32));
+   assert(rd_image_required_blit_dst(VK_FORMAT_B10G11R11_UFLOAT_PACK32));
+   assert(!rd_image_required_blit_dst(VK_FORMAT_E5B9G9R9_UFLOAT_PACK32));
+   const VkFormat renderable[] = {
+      VK_FORMAT_A2R10G10B10_UINT_PACK32,
+      VK_FORMAT_A2R10G10B10_UNORM_PACK32,
+      VK_FORMAT_R16G16B16A16_SNORM,
+      VK_FORMAT_R16G16B16A16_UNORM,
+      VK_FORMAT_R16G16_SNORM,
+      VK_FORMAT_R16G16_UNORM,
+      VK_FORMAT_R16_SNORM,
+      VK_FORMAT_R16_UNORM,
+      VK_FORMAT_R8G8B8A8_SNORM,
+      VK_FORMAT_R8G8_SNORM,
+      VK_FORMAT_R8_SNORM,
+   };
+   for (unsigned i = 0; i < sizeof(renderable) / sizeof(renderable[0]); i++) {
+      assert(rd_image_color_attachment_supported(renderable[i]));
+      assert(rd_image_required_blit_dst(renderable[i]));
+   }
+   const VkFormat vertices[] = {
+      VK_FORMAT_A2R10G10B10_UNORM_PACK32,
+      VK_FORMAT_A2R10G10B10_UINT_PACK32,
+      VK_FORMAT_A2B10G10R10_UINT_PACK32,
+      VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+   };
+   for (unsigned i = 0; i < sizeof(vertices) / sizeof(vertices[0]); i++)
+      assert(rd_image_required_vertex_buffer(vertices[i]));
+   assert(rd_image_required_vertex_buffer(VK_FORMAT_A8B8G8R8_UNORM_PACK32));
+   assert(!rd_image_required_vertex_buffer(VK_FORMAT_A8B8G8R8_SNORM_PACK32));
+   assert(!rd_image_required_vertex_buffer(VK_FORMAT_A8B8G8R8_UINT_PACK32));
+   assert(!rd_image_required_vertex_buffer(VK_FORMAT_A8B8G8R8_SINT_PACK32));
+   assert(!rd_image_required_vertex_buffer(VK_FORMAT_E5B9G9R9_UFLOAT_PACK32));
+   assert(rd_image_color_attachment_supported(VK_FORMAT_A8B8G8R8_UNORM_PACK32));
+   assert(rd_image_required_blit_dst(VK_FORMAT_A8B8G8R8_UNORM_PACK32));
+   const VkFormat no_rb[] = {
+      VK_FORMAT_A8B8G8R8_SNORM_PACK32,
+      VK_FORMAT_A8B8G8R8_UINT_PACK32,
+      VK_FORMAT_A8B8G8R8_SINT_PACK32,
+   };
+   for (unsigned i = 0; i < sizeof(no_rb) / sizeof(no_rb[0]); i++) {
+      assert(!rd_image_color_attachment_supported(no_rb[i]));
+      assert(!rd_image_required_blit_dst(no_rb[i]));
+   }
+   /* Vulkan's B4 maps to A4R4G4B4, which has no RB entry. */
+   assert(!rd_image_color_attachment_supported(VK_FORMAT_B4G4R4A4_UNORM_PACK16));
+   assert(!rd_image_required_blit_dst(VK_FORMAT_B4G4R4A4_UNORM_PACK16));
+   assert(!rd_image_color_blend_supported(VK_FORMAT_B4G4R4A4_UNORM_PACK16));
+   assert(!rd_image_color_attachment_supported(VK_FORMAT_R4G4B4A4_UNORM_PACK16));
+   assert(!rd_image_required_blit_dst(VK_FORMAT_R4G4B4A4_UNORM_PACK16));
+   assert(!rd_image_color_blend_supported(VK_FORMAT_R4G4B4A4_UNORM_PACK16));
 }
 
 static void test_subword(void)
@@ -1972,10 +2440,30 @@ static void test_restart(void)
       (const uint8_t *)empty, 2, 2, &vertices, &primitives);
    assert(!vertices && !primitives);
    assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 9, 0) == 3);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_POINT_LIST, 5, 0) == 5);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_LINE_LIST, 5, 0) == 2);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, 1, 0) == 0);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, 2, 0) == 1);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, 2, 0) == 0);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, 3, 0) == 1);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, 10, 0) == 2);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY, 3, 0) == 0);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY, 6, 0) == 3);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY, 12, 0) == 2);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY, 5, 0) == 0);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY, 8, 0) == 2);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_PATCH_LIST, 16, 4) == 4);
+   assert(rd_primitive_count(VK_PRIMITIVE_TOPOLOGY_PATCH_LIST, 16, 0) == 0);
 }
 
 static void test_vertex_bounds(void)
 {
+   VkDeviceSize offset = 0;
+   assert(rd_vertex_binding_offset(256, 32, 8, &offset) && offset == 40);
+   assert(rd_vertex_binding_offset(256, 256, 0, &offset) && offset == 256);
+   assert(!rd_vertex_binding_offset(256, UINT64_MAX, 8, &offset));
+   assert(!rd_vertex_binding_offset(256, 255, 2, &offset));
+   assert(!rd_vertex_binding_offset(UINT64_MAX, UINT64_MAX, 1, &offset));
    assert(rd_vertex_fetch_size(256, 32, 8, VK_WHOLE_SIZE) == 216);
    assert(rd_vertex_fetch_size(256, 32, 8, 24) == 16);
    assert(rd_vertex_fetch_size(256, 32, 8, 8) == 0);
@@ -2075,6 +2563,28 @@ static void test_trace(void)
    }
    assert(found && prep_calls >= 3);
    assert(!trace.pending_slots && !trace.records.size);
+
+   struct rd_trace_record wrapped = {
+      .slot_first = RD_TRACE_SLOTS - 1, .slot_count = 4,
+   };
+   bo.map[(RD_TRACE_SLOTS - 1) * 2] = 100;
+   bo.map[(RD_TRACE_SLOTS - 1) * 2 + 1] = 130;
+   bo.map[0] = 150; bo.map[1] = 170;
+   bo.map[2] = 0; bo.map[3] = 200;
+   bo.map[4] = 300; bo.map[5] = 250;
+   rd_trace_accumulate(&trace, &wrapped);
+   assert(wrapped.gpu_ticks == 50 && wrapped.gpu_first == 100);
+   assert(wrapped.gpu_last == 170 && wrapped.invalid == 2);
+   assert(!wrapped.slot_count && wrapped.slot_first == RD_TRACE_SLOTS - 1);
+
+   struct rd_trace_record later = {
+      .slot_count = 1, .gpu_first = 999,
+   };
+   bo.map[0] = 500; bo.map[1] = 550;
+   rd_trace_accumulate(&trace, &later);
+   assert(later.gpu_ticks == 50 && later.gpu_first == 999);
+   assert(later.gpu_last == 550 && !later.invalid && !later.slot_count);
+
    fail_growth = true;
    rd_trace_command_begin(&device);
    rd_trace_command_end(&device, &info);
@@ -2158,31 +2668,83 @@ static void test_local_read_pattern(void)
       VK_IMAGE_LAYOUT_GENERAL, 1, 0));
 }
 
+static void test_border_colors(void)
+{
+   struct rd_device device = {0};
+   border_bo.map = NULL;
+   assert(rd_init_border_colors(&device) == VK_ERROR_OUT_OF_HOST_MEMORY);
+   assert(!device.border_colors && deleted_bos == 1);
+
+   border_bo.map = border_storage;
+   assert(rd_init_border_colors(&device) == VK_SUCCESS);
+   assert(device.border_colors == &border_bo && !device.border_colors_offset);
+   assert(deleted_bos == 1);
+   const struct rd_border_color *colors = (const void *)border_storage;
+   const struct rd_border_color zero = {0};
+   assert(!memcmp(&colors[0], &zero, sizeof(zero)));
+   assert(!memcmp(&colors[1], &zero, sizeof(zero)));
+
+   struct rd_border_color expected = {
+      .rgb5a1 = 0x8000, .rgba4 = 0xf000, .rgb10a2 = 0xc0000000,
+   };
+   expected.fp32[3] = 0x3f800000;
+   expected.ui16[3] = 0xffff;
+   expected.si16[3] = 0x7fff;
+   expected.fp16[3] = 0x3c00;
+   expected.ui8[3] = 0xff;
+   expected.si8[3] = 0x7f;
+   expected.srgb[3] = 0x3c00;
+   assert(!memcmp(&colors[2], &expected, sizeof(expected)));
+
+   expected = zero;
+   expected.fp32[3] = expected.fp16[3] = 1;
+   assert(!memcmp(&colors[3], &expected, sizeof(expected)));
+
+   expected = (struct rd_border_color) {
+      .rgb565 = 0xffff, .rgb5a1 = 0xffff, .rgba4 = 0xffff,
+      .rgb10a2 = UINT32_MAX, .z24 = 0xffffff,
+   };
+   for (unsigned j = 0; j < 4; j++) {
+      expected.fp32[j] = 0x3f800000;
+      expected.ui16[j] = 0xffff;
+      expected.si16[j] = 0x7fff;
+      expected.fp16[j] = expected.srgb[j] = 0x3c00;
+      expected.ui8[j] = 0xff;
+      expected.si8[j] = 0x7f;
+   }
+   assert(!memcmp(&colors[4], &expected, sizeof(expected)));
+
+   expected = zero;
+   for (unsigned j = 0; j < 4; j++)
+      expected.fp32[j] = expected.fp16[j] = 1;
+   assert(!memcmp(&colors[5], &expected, sizeof(expected)));
+}
+
 int main(void)
 {
    test_descriptor_bind_noop(); test_push_layout_and_immutable(); test_local_read_pattern();
    test_growth(); test_restart(); test_vertex_bounds(); test_texture_pitch(); test_image_pitch();
-   test_ring_backings(); test_copy_side();
+   test_ring_backings(); test_copy_side(); test_transfer_bounds(); test_image_clear_cpu();
    test_render_query_before_work(); test_drain_index(); test_submit_diag_commands();
    test_descriptor_layout_bindings(); test_descriptor_span(); test_descriptor_template_data();
    test_ycbcr_formats(); test_descriptor_ycbcr_conversion();
+   test_resource_element();
    test_input_attachment_slots();
    test_ycbcr_sampler_slots(); test_ycbcr_texture_packets(); test_gmem_input_packet(); test_gmem_subpasses();
    test_clear_ds_recording();
    test_render_bounds(); test_meta_regions(); test_render_timestamps();
-   test_query_range(); test_vertex_input(); test_push_constants(); test_gfx_push_packets();
+   test_query_range(); test_dispatch_grid(); test_vertex_input(); test_push_constants(); test_gfx_push_packets();
    test_fence_export(); test_sync_policy(); test_compute_tail_batch(); test_sync_waits();
+   test_export_waits();
    test_dispatch_preflight(); test_draw_descriptor_cache_enabled();
    test_draw_descriptor_cache(); test_draw_descriptor_set_generations();
    test_device_extensions();
-   test_blit_src();
+   test_sampler_info();
+   test_format_features();
    test_subword();
    test_partial_mapping();
    test_indirect_ranges();
-   test_multiview(); test_trace();
-   struct rd_device device = {0};
-   assert(rd_init_border_colors(&device) == VK_ERROR_OUT_OF_HOST_MEMORY);
-   assert(!device.border_colors && deleted_bos == 1);
-   puts("CORRECTNESS_UNIT PASS: OOM, restart, binding bounds, descriptor layouts, spans, template data and YCbCr validation, draw descriptor cache and set generations, texture/image pitch, device extensions, blit capabilities, depth/stencil clear ranges, subword widening, fence export, sync policy, compute tail batch, dispatch preflight, empty-render queries, waits, submit diagnostics, query range, copy direction, ring backings, vertex input, push constants, multiview, trace wrap, creation errors");
+   test_multiview(); test_trace(); test_border_colors();
+   puts("CORRECTNESS_UNIT PASS: OOM, restart, binding bounds, descriptor layouts, spans, template data and YCbCr validation, draw descriptor cache and set generations, texture/image pitch, device extensions, format features, depth/stencil clear ranges, subword widening, fence export, sync policy, compute tail batch, dispatch preflight, empty-render queries, waits, submit diagnostics, query range, copy direction, ring backings, vertex input, push constants, multiview, trace wrap, creation errors");
    return 0;
 }

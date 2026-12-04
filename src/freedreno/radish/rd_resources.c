@@ -61,6 +61,8 @@ rd_init_border_colors(struct rd_device *device)
          uint32_t value = i >= 4 || (i >= 2 && j == 3);
          color->fp32[j] = integer ? value : value ? 0x3f800000 : 0;
          color->fp16[j] = integer ? value : value ? 0x3c00 : 0;
+         /* Integer entries use raw fp32 words and packed 16-bit values in
+          * fp16; UNORM/SNORM-only representations stay zero (bcolor_entry). */
          if (integer)
             continue;
          color->ui16[j] = value ? 0xffff : 0;
@@ -192,6 +194,10 @@ rd_storage_shader_format_supported(VkFormat format)
 
    case VK_FORMAT_R5G6B5_UNORM_PACK16:
    case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
+   case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+   case VK_FORMAT_A8B8G8R8_SNORM_PACK32:
+   case VK_FORMAT_A8B8G8R8_UINT_PACK32:
+   case VK_FORMAT_A8B8G8R8_SINT_PACK32:
    case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
    case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
    case VK_FORMAT_A2R10G10B10_UINT_PACK32:
@@ -226,6 +232,8 @@ rd_resource_swizzle(unsigned swizzle)
    }
 }
 
+/* vk_image_view_init() has already replaced IDENTITY with the component's
+ * R/G/B/A value, so the default below means ZERO, not IDENTITY. */
 static unsigned char
 rd_view_swizzle(VkComponentSwizzle swizzle)
 {
@@ -403,6 +411,13 @@ rd_descriptor_ready(const struct rd_descriptor *descriptor, bool require_native_
    case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
    case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
    case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: {
+      /* Buffer views may be created for sampled use alone. Do not let their
+       * wider sampled-format set reach storage instructions unsupported by
+       * the storage conversion path. */
+      if (descriptor->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER &&
+          (!descriptor->buffer_view ||
+           !rd_storage_shader_format_supported(descriptor->buffer_view->vk.format)))
+         return false;
       if (!rd_descriptor_plane_ready(descriptor, 0, require_native_pitch))
          return false;
       if (descriptor->image_view && descriptor->image_view->ycbcr) {
@@ -416,10 +431,14 @@ rd_descriptor_ready(const struct rd_descriptor *descriptor, bool require_native_
    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
-   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
+      const bool uniform = descriptor->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                           descriptor->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+      const VkDeviceSize limit = uniform ? RD_MAX_UNIFORM_BUFFER_RANGE : RD_MAX_STORAGE_BUFFER_RANGE;
       return descriptor->buffer && descriptor->buffer->memory &&
-         descriptor->offset <= descriptor->buffer->vk.size &&
+         descriptor->range <= limit && descriptor->offset <= descriptor->buffer->vk.size &&
          descriptor->range <= descriptor->buffer->vk.size - descriptor->offset;
+   }
    default:
       return false;
    }
@@ -784,7 +803,10 @@ rd_stage_resources_ready(const struct rd_pipeline *stage, const struct rd_descri
          return false;
    }
    const struct ir3_ibo_mapping *mapping = &stage->variant->image_mapping;
-   if (mapping->num_tex > ARRAY_SIZE(mapping->tex_to_image))
+   /* Match variant_resources_valid(): a valid entry count is insufficient
+    * when tex_base would make the emitted texture slots overflow or wrap. */
+   if (mapping->tex_base > ARRAY_SIZE(mapping->tex_to_image) ||
+       mapping->num_tex > ARRAY_SIZE(mapping->tex_to_image) - mapping->tex_base)
       return false;
    for (uint32_t i = 0; i < mapping->num_tex; i++) {
       uint32_t slot;

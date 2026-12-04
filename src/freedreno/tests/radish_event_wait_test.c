@@ -51,13 +51,15 @@ static void rd_CmdPipelineBarrier2(VkCommandBuffer handle, const VkDependencyInf
 
 static void check(bool inside, bool inherited, bool local_set, bool reset, unsigned count)
 {
-   struct rd_event event[2] = {{0}, {1}};
+   struct rd_event event[3] = {{0}, {1}, {2}};
    struct rd_render render = {.draws.size = 1};
    struct rd_command_buffer cmd = { .render_continue = inherited };
-   VkEvent events[2] = {(VkEvent)(uintptr_t)&event[0], (VkEvent)(uintptr_t)&event[1]};
+   VkEvent events[3] = {(VkEvent)(uintptr_t)&event[0], (VkEvent)(uintptr_t)&event[1],
+                        (VkEvent)(uintptr_t)&event[2]};
    VkMemoryBarrier2 dependency = { .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                                   .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
-   VkDependencyInfo infos[2] = {{.memoryBarrierCount = 1, .pMemoryBarriers = &dependency},
+   VkDependencyInfo infos[3] = {{.memoryBarrierCount = 1, .pMemoryBarriers = &dependency},
+                              {.memoryBarrierCount = 1, .pMemoryBarriers = &dependency},
                               {.memoryBarrierCount = 1, .pMemoryBarriers = &dependency}};
    if (local_set)
       for (unsigned i = 0; i < count; i++)
@@ -95,6 +97,7 @@ int main(void)
 {
    check(true, false, true, false, 1);
    check(true, false, true, false, 2);
+   check(true, false, true, false, 3);
    check(true, false, false, false, 1);
    check(true, false, true, true, 1);
    check(false, true, true, false, 1);

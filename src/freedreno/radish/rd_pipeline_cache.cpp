@@ -254,19 +254,31 @@ static bool variant_resources_valid(const rd_pipeline *saved, const ir3_shader_v
    const ir3_ibo_mapping *mapping = &variant->image_mapping;
    if (variant->inputs_count > ARRAY_SIZE(variant->inputs) ||
        variant->outputs_count > ARRAY_SIZE(variant->outputs) ||
+       variant->info.max_reg < -1 || variant->info.max_reg > 62 ||
+       variant->info.max_half_reg < -1 || variant->info.max_half_reg > 62 ||
+       variant->instrlen > variant->info.size / (16 * 8) ||
+       variant->shared_size > RD_MAX_SHARED_SIZE ||
        mapping->num_tex > ARRAY_SIZE(mapping->tex_to_image) ||
        mapping->tex_base > 32 || mapping->num_tex > 32 - mapping->tex_base ||
-       variant->num_ssbos > 32 || saved->resource_usage.image_count > 32 - variant->num_ssbos)
+       variant->num_ssbos > 32 || variant->num_ssbos != saved->buffer_count ||
+       saved->resource_usage.image_count > 32 - variant->num_ssbos)
       return false;
    if (stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+      uint32_t linked = 0;
       for (unsigned i = 0; i < variant->inputs_count; i++) {
          unsigned compmask = variant->inputs[i].compmask;
          unsigned last = 0;
          for (unsigned b = 0; b < 4; b++)
             if (compmask & (1u << b))
                last = b + 1;
-         if (!last || variant->inputs[i].inloc > 128 - last)
+         if (!last || (compmask & ~0xfu) || variant->inputs[i].inloc > 128 - last)
             return false;
+         if (variant->inputs[i].bary && variant->inputs[i].inloc < variant->total_in) {
+            /* rd_gfx_link appends POS (four components) and PSIZE (one),
+             * and its linkage table has 32 entries and 128 locations. */
+            if (variant->inputs[i].inloc > 123 - last || ++linked > 30)
+               return false;
+         }
       }
    }
    for (uint32_t i = 0; i < mapping->num_tex; i++) {

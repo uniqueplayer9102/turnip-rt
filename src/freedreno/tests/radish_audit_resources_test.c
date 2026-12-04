@@ -62,6 +62,18 @@ int main(void)
       rd_emit_stage_textures(&device, &ring, SB4_VS_TEX, &stage, descriptors, UINT32_MAX);
       assert(ring.emitted == 1 && ring.descriptor == 33 + i);
    }
+   /* Entry count alone is not enough: reject out-of-range and wrapping
+    * texture-slot ranges before any packets are emitted. */
+   variant.image_mapping.num_tex = 2;
+   variant.image_mapping.tex_base = 31;
+   variant.image_mapping.tex_to_image[0] = UAV_SSBO;
+   variant.image_mapping.tex_to_image[1] = UAV_SSBO;
+   assert(!rd_stage_resources_ready(&stage, descriptors));
+   variant.image_mapping.num_tex = 1;
+   assert(rd_stage_resources_ready(&stage, descriptors));
+   variant.image_mapping.tex_base = UINT32_MAX;
+   assert(!rd_stage_resources_ready(&stage, descriptors));
+   variant.image_mapping.tex_base = 16;
     uint32_t slot;
     stage.buffer_count = 20;
     assert(!rd_mapping_descriptor(&stage, UAV_SSBO | 20, &slot));

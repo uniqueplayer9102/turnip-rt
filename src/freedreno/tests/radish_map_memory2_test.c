@@ -15,6 +15,7 @@ struct rd_memory {
 #define VK_FROM_HANDLE(type, name, handle) struct type *name = (struct type *)(uintptr_t)(handle)
 #define FD_BO_PREP_READ 1
 #define FD_BO_PREP_WRITE 2
+#define RD_MIN_MEMORY_MAP_ALIGNMENT 64
 static uint8_t storage[256];
 static int prep_result;
 static unsigned flush_count, invalidate_count;
@@ -43,9 +44,17 @@ int main(void)
    assert(rd_MapMemory2(d, &map, &out) == VK_ERROR_MEMORY_MAP_FAILED);
    assert(!memory.map);
    map.flags = 0;
+   map.offset = 65;
+   assert(rd_MapMemory2(d, &map, &out) == VK_ERROR_MEMORY_MAP_FAILED);
+   assert(!memory.map);
+   map.offset = 64;
    prep_result = -1;
    assert(rd_MapMemory2(d, &map, &out) == VK_ERROR_MEMORY_MAP_FAILED);
    prep_result = 0;
+   map.size = 0;
+   assert(rd_MapMemory2(d, &map, &out) == VK_ERROR_MEMORY_MAP_FAILED);
+   assert(!memory.map);
+   map.size = 128;
    assert(rd_MapMemory2(d, &map, &out) == VK_SUCCESS);
    assert(out == storage + 64 && memory.map == storage);
    assert(memory.map_offset == 64 && memory.map_end == 192);
@@ -56,6 +65,9 @@ int main(void)
    assert(flush_count == 1 && last_address == storage + 128 && last_size == 64);
    assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_SUCCESS);
    assert(invalidate_count == 1 && last_address == storage + 128 && last_size == 64);
+   range.size = 0;
+   assert(rd_FlushMappedMemoryRanges(d, 1, &range) == VK_ERROR_MEMORY_MAP_FAILED);
+   assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_ERROR_MEMORY_MAP_FAILED);
    range.offset = 0;
    assert(rd_FlushMappedMemoryRanges(d, 1, &range) == VK_ERROR_MEMORY_MAP_FAILED);
    assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_ERROR_MEMORY_MAP_FAILED);
@@ -84,5 +96,21 @@ int main(void)
    map.offset = 64;
    map.size = sizeof(storage);
    assert(rd_MapMemory2(d, &map, &out) == VK_ERROR_MEMORY_MAP_FAILED);
+   map.size = 128;
+   memory.cached = false;
+   assert(rd_MapMemory2(d, &map, &out) == VK_SUCCESS);
+   range.offset = 128;
+   range.size = 64;
+   unsigned flushes = flush_count, invalidations = invalidate_count;
+   assert(rd_FlushMappedMemoryRanges(d, 1, &range) == VK_SUCCESS);
+   assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_SUCCESS);
+   assert(flush_count == flushes && invalidate_count == invalidations);
+   range.offset = 0;
+   assert(rd_FlushMappedMemoryRanges(d, 1, &range) == VK_ERROR_MEMORY_MAP_FAILED);
+   assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_ERROR_MEMORY_MAP_FAILED);
+   assert(rd_UnmapMemory2(d, &unmap) == VK_SUCCESS);
+   range.offset = 128;
+   assert(rd_FlushMappedMemoryRanges(d, 1, &range) == VK_ERROR_MEMORY_MAP_FAILED);
+   assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_ERROR_MEMORY_MAP_FAILED);
    return 0;
 }

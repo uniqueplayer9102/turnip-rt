@@ -43,32 +43,42 @@ rd_resource_binding(struct rd_resource_lower *state, nir_deref_instr *deref,
 }
 
 static bool
+rd_texture_resource_slot(const struct rd_nir_resource_binding *entry,
+                         uint32_t plane, uint32_t *slot)
+{
+   uint64_t value = entry->texture_slot + (uint64_t)plane;
+   if (plane >= entry->plane_count || value > UINT32_MAX)
+      return false;
+   *slot = value;
+   return true;
+}
+
+static bool
 rd_mark_resource(struct rd_resource_lower *state,
-                 const struct rd_nir_resource_binding *entry, uint32_t element,
-                 uint32_t base, uint32_t *mask, uint32_t *count)
+                 const struct rd_nir_resource_binding *entry, uint32_t slot,
+                 uint32_t *mask, uint32_t *count)
 {
    uint32_t limit = entry->type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT ? 20 : 16;
-   if (base >= limit || element >= limit - base || entry->descriptor_slot >= 64 ||
-       element >= 64 - entry->descriptor_slot)
+   /* The resolver already allocated slots for this descriptor-array element. */
+   if (slot >= limit || entry->descriptor_slot >= 64)
       return false;
-   *mask |= 1u << (base + element);
-   *count = MAX2(*count, base + element + 1);
-   state->usage->descriptors |= UINT64_C(1) << (entry->descriptor_slot + element);
+   *mask |= 1u << slot;
+   *count = MAX2(*count, slot + 1);
+   state->usage->descriptors |= UINT64_C(1) << entry->descriptor_slot;
    return true;
 }
 
 static bool
 rd_lower_texture_sampler(nir_tex_instr *tex, struct rd_resource_lower *state,
-                         const struct rd_nir_resource_binding *entry, uint32_t element,
-                         uint32_t plane)
+                         const struct rd_nir_resource_binding *entry, uint32_t plane)
 {
    if (!entry || (entry->type != VK_DESCRIPTOR_TYPE_SAMPLER &&
                   entry->type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) ||
        plane >= entry->plane_count ||
-       !rd_mark_resource(state, entry, element, entry->sampler_slot,
+       !rd_mark_resource(state, entry, entry->sampler_slot,
                          &state->usage->samplers, &state->usage->sampler_count))
       return false;
-   tex->sampler_index = entry->sampler_slot + element;
+   tex->sampler_index = entry->sampler_slot;
    return true;
 }
 
@@ -146,10 +156,12 @@ rd_lower_texture(nir_tex_instr *tex, struct rd_resource_lower *state)
       nir_tex_instr_remove_src(tex, plane_src);
       texture = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
    }
-   if (!rd_mark_resource(state, entry, element, entry->texture_slot + plane,
-                        &state->usage->textures, &state->usage->texture_count))
+   uint32_t texture_slot;
+   if (!rd_texture_resource_slot(entry, plane, &texture_slot) ||
+       !rd_mark_resource(state, entry, texture_slot,
+                         &state->usage->textures, &state->usage->texture_count))
       return false;
-   tex->texture_index = entry->texture_slot + plane + element;
+   tex->texture_index = texture_slot;
    if (tex->op == nir_texop_txf)
       state->textures_by_txf |= 1u << tex->texture_index;
    if (tex->sampler_dim == GLSL_SAMPLER_DIM_BUF)
@@ -159,7 +171,7 @@ rd_lower_texture(nir_tex_instr *tex, struct rd_resource_lower *state)
    if (sampler >= 0) {
       entry = rd_resource_binding(state,
          nir_src_as_deref(tex->src[sampler].src), &element);
-      if (!rd_lower_texture_sampler(tex, state, entry, element, plane))
+      if (!rd_lower_texture_sampler(tex, state, entry, plane))
          return false;
       nir_tex_instr_remove_src(tex, sampler);
    } else if (tex->op == nir_texop_txl || tex->op == nir_texop_txd ||
@@ -514,14 +526,14 @@ rd_lower_resource(nir_builder *b, nir_instr *instr, void *data)
                   entry->type != VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER) ||
        ((dim == GLSL_SAMPLER_DIM_BUF) !=
         (entry->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)) ||
-       !rd_mark_resource(state, entry, element, entry->image_slot,
+       !rd_mark_resource(state, entry, entry->image_slot,
                          &state->usage->images, &state->usage->image_count)) {
       state->failed = true;
       return false;
    }
    if (dim == GLSL_SAMPLER_DIM_BUF)
-      state->image_buffers |= 1u << (entry->image_slot + element);
-   uint32_t image_bit = 1u << (entry->image_slot + element);
+      state->image_buffers |= 1u << entry->image_slot;
+   uint32_t image_bit = 1u << entry->image_slot;
    bool write = intr->intrinsic == nir_intrinsic_image_deref_store ||
                 intr->intrinsic == nir_intrinsic_image_deref_atomic ||
                 intr->intrinsic == nir_intrinsic_image_deref_atomic_swap;
@@ -547,7 +559,7 @@ rd_lower_resource(nir_builder *b, nir_instr *instr, void *data)
    else if (access)
       nir_intrinsic_set_access(intr,
          (nir_intrinsic_access(intr) & ~ACCESS_CAN_REORDER) | ACCESS_COHERENT);
-   nir_rewrite_image_intrinsic(intr, nir_imm_int(b, entry->image_slot + element),
+   nir_rewrite_image_intrinsic(intr, nir_imm_int(b, entry->image_slot),
                                nir_image_intrinsic_type_default);
    /* ISAM performs the texture format conversion itself. Raw conversions
     * below are for LDIB/STIB and must not be applied to vertex ISAM reads. */

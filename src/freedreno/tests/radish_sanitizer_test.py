@@ -1,4 +1,4 @@
-"""Sanitize actual extracted Radish event and cache-validation helpers."""
+"""Sanitize extracted Radish event, cache, resource, and attachment helpers."""
 import argparse
 import os
 from pathlib import Path
@@ -19,6 +19,9 @@ def main():
     include = tests.parents[2] / 'include'
     event = (driver / 'rd_event.c').read_text()
     cache = (driver / 'rd_pipeline_cache.cpp').read_text()
+    graphics = (driver / 'rd_graphics.c').read_text()
+    helpers = (driver / 'rd_graphics_helpers.h').read_text()
+    resources = (driver / 'rd_resources.c').read_text()
     environment = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:halt_on_error=1',
                        UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     flags = ['-O1', '-g', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
@@ -31,9 +34,22 @@ def main():
         (directory / 'cache_under_test.h').write_text(
             extract(cache, 'resource_metadata_valid', True) +
             extract(cache, 'variant_resources_valid', True))
+        (directory / 'attachment_none_under_test.h').write_text(
+            extract(helpers, 'rd_attachment_ops_supported') +
+            extract(helpers, 'rd_render_color_none') +
+            extract(graphics, 'rd_render_pass_none'))
+        (directory / 'audit_resources_under_test.h').write_text(''.join(
+            extract(resources, name) for name in
+            ('rd_mapping_descriptor', 'rd_stage_resources_ready', 'rd_emit_stage_textures')))
+        (directory / 'storage_descriptor_under_test.h').write_text(
+            extract(resources, 'rd_storage_shader_format_supported') +
+            extract(resources, 'rd_descriptor_ready'))
         for compiler, source, standard in (
             (args.cc, 'radish_event_wait_test.c', '-std=gnu11'),
-            (args.cxx, 'radish_cache_metadata_test.cpp', '-std=c++17')):
+            (args.cxx, 'radish_cache_metadata_test.cpp', '-std=c++17'),
+            (args.cc, 'radish_attachment_none_test.c', '-std=gnu11'),
+            (args.cc, 'radish_audit_resources_test.c', '-std=gnu11'),
+            (args.cc, 'radish_storage_descriptor_test.c', '-std=gnu11')):
             binary = directory / Path(source).stem
             subprocess.run([*shlex.split(compiler), standard, *flags,
                             '-I', str(directory), '-I', str(include),
@@ -48,7 +64,8 @@ def main():
                    ('AddressSanitizer', 'LeakSanitizer', 'UndefinedBehaviorSanitizer', 'runtime error:')):
                 raise RuntimeError(f'{source}: sanitizer diagnostic despite successful exit')
             print(f'SANITIZER PASS: {source}')
-    print('Sanitized event hoisting and cache metadata checks; not a whole-driver or GPU sanitizer run.')
+    print('Sanitized event, cache, resource-preflight, attachment-NONE, and '
+          'storage-descriptor checks; not a whole-driver or GPU sanitizer run.')
 
 
 if __name__ == '__main__':

@@ -84,6 +84,7 @@ bool rd_image_copy_side(const struct rd_image_transfer *transfer, bool source,
 struct fd_bo;
 void rd_image_copy_bos(const struct rd_image_transfer *transfer, struct fd_bo *bos[2]);
 bool rd_image_barrier_valid(const VkImageMemoryBarrier2 *barrier);
+bool rd_image_required_vertex_buffer(VkFormat format);
 bool rd_ycbcr_format_supported(VkFormat format);
 const struct rd_image_level *rd_image_plane_level(const struct rd_image *image,
                                                  uint32_t plane, uint32_t level);

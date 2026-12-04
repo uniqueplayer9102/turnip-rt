@@ -226,14 +226,31 @@ rd_CmdResetQueryPool(VkCommandBuffer handle, VkQueryPool pool_handle,
    rd_record_query(command, RD_CMD_QUERY_RESET, pool, first, count);
 }
 
+static uint32_t
+rd_query_view_count(const struct rd_command_buffer *command)
+{
+   uint32_t view_mask = command->render_continue ? command->inherit_view_mask :
+      command->render ? command->render->view_mask : 0;
+   return view_mask ? util_bitcount(view_mask) : 1;
+}
+
 VKAPI_ATTR void VKAPI_CALL
 rd_CmdBeginQuery(VkCommandBuffer handle, VkQueryPool pool_handle,
                  uint32_t query, VkQueryControlFlags flags)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_query_pool, pool, pool_handle);
+   if (flags & ~VK_QUERY_CONTROL_PRECISE_BIT) {
+      rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
+      return;
+   }
    if (pool && pool->vk.query_type == VK_QUERY_TYPE_OCCLUSION) {
-      if (!rd_query_range(pool, query, 1)) {
+      if ((flags & VK_QUERY_CONTROL_PRECISE_BIT) &&
+          !command->vk.base.device->enabled_features.occlusionQueryPrecise) {
+         rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
+         return;
+      }
+      if (!rd_query_range(pool, query, rd_query_view_count(command))) {
          rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
          return;
       }
@@ -248,7 +265,7 @@ rd_CmdBeginQuery(VkCommandBuffer handle, VkQueryPool pool_handle,
       rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
       return;
    }
-   if (!rd_query_range(pool, query, 1)) {
+   if (!rd_query_range(pool, query, rd_query_view_count(command))) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
       return;
    }
@@ -265,7 +282,7 @@ rd_CmdEndQuery(VkCommandBuffer handle, VkQueryPool pool_handle, uint32_t query)
       rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
       return;
    }
-   if (!rd_query_range(pool, query, 1)) {
+   if (!rd_query_range(pool, query, rd_query_view_count(command))) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
       return;
    }
@@ -293,9 +310,7 @@ rd_CmdWriteTimestamp2(VkCommandBuffer handle, VkPipelineStageFlags2 stage,
       rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
       return;
    }
-   uint32_t view_mask = command->render_continue ? command->inherit_view_mask :
-      command->render ? command->render->view_mask : 0;
-   uint32_t count = view_mask ? util_bitcount(view_mask) : 1;
+   uint32_t count = rd_query_view_count(command);
    if (!rd_query_range(pool, query, count)) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
       return;
@@ -319,7 +334,7 @@ rd_CmdCopyQueryPoolResults(VkCommandBuffer handle, VkQueryPool pool_handle,
    VK_FROM_HANDLE(rd_buffer, buffer, buffer_handle);
    size_t bytes;
    const size_t alignment = flags & VK_QUERY_RESULT_64_BIT ? 8 : 4;
-   if (!pool || !buffer || !buffer->memory ||
+   if ((flags & VK_QUERY_RESULT_WAIT_BIT) || !pool || !buffer || !buffer->memory ||
        !(buffer->vk.usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT) ||
        offset % alignment || !rd_query_layout(pool, count, stride, flags, &bytes) ||
        offset > buffer->vk.size || bytes > buffer->vk.size - offset) {
@@ -363,7 +378,8 @@ rd_execute_query(struct rd_device *device, enum rd_command_type type,
    if (type == RD_CMD_QUERY_COPY) {
       struct rd_buffer *dst = command->dst;
       size_t bytes;
-      if (!rd_query_layout(pool, command->count, command->stride, command->flags, &bytes) ||
+      if ((command->flags & VK_QUERY_RESULT_WAIT_BIT) ||
+          !rd_query_layout(pool, command->count, command->stride, command->flags, &bytes) ||
           !dst || !dst->memory || command->offset > dst->vk.size ||
           bytes > dst->vk.size - command->offset)
          return VK_ERROR_UNKNOWN;

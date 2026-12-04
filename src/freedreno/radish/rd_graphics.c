@@ -482,8 +482,10 @@ rd_gfx_compile(struct rd_device *device, struct rd_pipeline *pipeline,
     * (SP_FS_CTRL_REG0.PIXLODENABLE): gather the info from the final NIR */
    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
    struct ir3_shader *ir3 = ir3_shader_from_nir(device->compiler, nir, &options);
-   if (!ir3)
+   if (!ir3) {
+      ralloc_free(nir);
       return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
    struct ir3_shader_key key = {0};
    shader->v = ir3_shader_create_variant(ir3, &key, false);
    ir3_shader_destroy(ir3);
@@ -517,11 +519,6 @@ rd_gfx_pipeline_destroy(struct rd_device *device, struct rd_pipeline *pipeline)
 
 
 
-#define RD_MAX_VERTEX_ATTRIBUTES 16
-#define RD_MAX_VERTEX_BINDINGS 16
-#define RD_MAX_VERTEX_BINDING_STRIDE 2048
-#define RD_MAX_VERTEX_ATTRIBUTE_OFFSET 2047
-
 static bool
 rd_vertex_input_valid(const VkPipelineVertexInputStateCreateInfo *vi)
 {
@@ -548,6 +545,7 @@ rd_vertex_input_valid(const VkPipelineVertexInputStateCreateInfo *vi)
       if (attribute->location >= RD_MAX_VERTEX_ATTRIBUTES ||
           attribute->binding >= RD_MAX_VERTEX_BINDINGS ||
           attribute->offset > RD_MAX_VERTEX_ATTRIBUTE_OFFSET ||
+          !rd_image_required_vertex_buffer(attribute->format) ||
           !(declared & (1u << attribute->binding)))
          return false;
    }
@@ -645,7 +643,8 @@ rd_CreateGraphicsPipelines(VkDevice handle, VkPipelineCache cache, uint32_t coun
       VkResult result = rd_graphics_enabled() ?
          rd_create_graphics_pipeline(device, cache, &infos[i], allocator, &out[i]) :
          VK_ERROR_FEATURE_NOT_PRESENT;
-      if (result != VK_SUCCESS)
+      if (result != VK_SUCCESS &&
+          (failure == VK_SUCCESS || result == VK_ERROR_OUT_OF_HOST_MEMORY))
          failure = result;
    }
    return failure;
@@ -962,9 +961,10 @@ rd_CmdBeginRendering(VkCommandBuffer handle, const VkRenderingInfo *info)
    command->render = render;
    /* load-op clears: internal clear draws at the start of the render */
    for (uint32_t i = 0; i < render->color_count; i++) {
-      if (render->color[i].view && render->color[i].load == VK_ATTACHMENT_LOAD_OP_CLEAR)
-         rd_render_add_clear(command, render, render->area, i, 0, render->color[i].clear,
-                             0, render->layers);
+      if (render->color[i].view && render->color[i].load == VK_ATTACHMENT_LOAD_OP_CLEAR &&
+          !rd_render_add_clear(command, render, render->area, i, 0, render->color[i].clear,
+                               0, render->layers))
+         return;
    }
    VkImageAspectFlags ds_aspects = 0;
    VkClearValue ds_value = {0};
@@ -976,8 +976,10 @@ rd_CmdBeginRendering(VkCommandBuffer handle, const VkRenderingInfo *info)
       ds_aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
       ds_value.depthStencil.stencil = render->stencil.clear.depthStencil.stencil;
    }
-   if (ds_aspects)
-      rd_render_add_clear(command, render, render->area, -1, ds_aspects, ds_value, 0, render->layers);
+   if (ds_aspects &&
+       !rd_render_add_clear(command, render, render->area, -1, ds_aspects, ds_value,
+                            0, render->layers))
+      return;
    render->load_clear_pending = render->draws.size != 0;
    return;
 
@@ -1000,7 +1002,7 @@ rd_CmdBindVertexBuffers2(VkCommandBuffer handle, uint32_t first, uint32_t count,
                          const VkDeviceSize *sizes, const VkDeviceSize *strides)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
-   if (first > 32 || count > 32 - first || strides) {
+   if (first > RD_MAX_VERTEX_BINDINGS || count > RD_MAX_VERTEX_BINDINGS - first || strides) {
       rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
       return;
    }
@@ -1519,16 +1521,16 @@ rd_CmdDrawMultiIndexedEXT(VkCommandBuffer handle, uint32_t draw_count,
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    if (!draw_count || !instance_count)
       return;
-   if (!command->index_buffer) {
-      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
-      return;
-   }
    struct rd_draw state;
    bool initialized = false;
    uint32_t i = 0;
    vk_foreach_multi_draw_indexed(info, i, index_info, draw_count, stride) {
       if (!info->indexCount)
          continue;
+      if (!command->index_buffer) {
+         rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+         return;
+      }
       struct rd_draw *draw = rd_record_multi_draw(command, &state, &initialized);
       if (!draw)
          return;
@@ -1564,7 +1566,7 @@ rd_record_indirect(VkCommandBuffer handle, VkBuffer buffer, VkDeviceSize offset,
    VK_FROM_HANDLE(rd_buffer, indirect, buffer);
    const VkDeviceSize command_size = indexed ? sizeof(VkDrawIndexedIndirectCommand) :
                                               sizeof(VkDrawIndirectCommand);
-   if ((indexed && !command->index_buffer) || !indirect || !indirect->memory ||
+   if ((indexed && count && !command->index_buffer) || !indirect || !indirect->memory ||
        !(indirect->vk.usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) ||
        !rd_indirect_range_valid(indirect->vk.size, offset, count, stride, command_size)) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
@@ -2312,7 +2314,7 @@ rd_gfx_consts(struct fd_ringbuffer *ring, struct rd_device *device,
    }
    unsigned base = state->allocs.max_const_offset_vec4 * 4;
    if (load_static && v->imm_state.count && base < constlen)
-      rd_gfx_const(ring, sb, base, MIN2(align(v->imm_state.count, 4), constlen - base),
+      rd_gfx_const(ring, sb, base, MIN2(v->imm_state.count, constlen - base),
                    v->imm_state.values);
    if (sb == SB4_VS_SHADER && v->need_driver_params) {
       struct ir3_driver_params_vs params = {
@@ -2329,13 +2331,24 @@ rd_gfx_consts(struct fd_ringbuffer *ring, struct rd_device *device,
    }
 }
 
+static bool
+rd_vertex_binding_offset(VkDeviceSize buffer_size, VkDeviceSize binding_offset,
+                         uint32_t attribute_offset, VkDeviceSize *offset)
+{
+   if (binding_offset > buffer_size || attribute_offset > buffer_size - binding_offset)
+      return false;
+   *offset = binding_offset + attribute_offset;
+   return true;
+}
+
 static uint32_t
 rd_vertex_fetch_size(VkDeviceSize buffer_size, VkDeviceSize binding_offset,
                      uint32_t attribute_offset, VkDeviceSize binding_size)
 {
-   if (binding_offset > buffer_size || attribute_offset > buffer_size - binding_offset)
+   VkDeviceSize offset;
+   if (!rd_vertex_binding_offset(buffer_size, binding_offset, attribute_offset, &offset))
       return 0;
-   VkDeviceSize size = buffer_size - binding_offset - attribute_offset;
+   VkDeviceSize size = buffer_size - offset;
    if (binding_size != VK_WHOLE_SIZE) {
       if (attribute_offset >= binding_size)
          return 0;
@@ -2362,10 +2375,12 @@ rd_gfx_vertex_buffers(struct fd_ringbuffer *ring, struct rd_device *device,
       const struct vk_vertex_binding_state *binding = &vi->bindings[attr->binding];
       enum pipe_format pfmt = vk_format_to_pipe_format(attr->format);
       const struct rd_buffer *buffer = draw->vertex_buffers[attr->binding];
-      VkDeviceSize offset = draw->vertex_offsets[attr->binding] + attr->offset;
+      VkDeviceSize offset = 0;
       uint32_t size = 0;
       OUT_PKT4(ring, REG_A5XX_VFD_FETCH(j), 4);
-      if (buffer && buffer->memory && offset < buffer->vk.size) {
+      if (buffer && buffer->memory &&
+          rd_vertex_binding_offset(buffer->vk.size, draw->vertex_offsets[attr->binding],
+                                   attr->offset, &offset) && offset < buffer->vk.size) {
           size = rd_vertex_fetch_size(buffer->vk.size, draw->vertex_offsets[attr->binding],
                                       attr->offset, draw->vertex_sizes[attr->binding]);
          OUT_RELOC(ring, buffer->memory->bo, buffer->offset + offset, 0, 0);
@@ -2503,6 +2518,7 @@ rd_native_draw_supported(const struct rd_draw *draw)
    if (v->need_driver_params) {
       const struct ir3_const_state *state = ir3_const_state(v);
       unsigned base = state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+      /* Dwords, not bytes: A5xx's IR3 upload unit is four vec4s. */
       unsigned size = align(state->num_driver_params, 16);
       if (!size || size > sizeof(struct ir3_driver_params_vs) / 4 || (base & 3) ||
           base > v->constlen || size > (v->constlen - base) * 4)
@@ -2511,13 +2527,26 @@ rd_native_draw_supported(const struct rd_draw *draw)
    return true;
 }
 
+/* Indexed records have firstIndex between the vertex and instance bases.
+ * Keep the two record layouts explicit so neither shader nor VFD setup can
+ * accidentally consume firstIndex as a vertex base. */
+static void
+rd_indirect_draw_base_offsets(bool indexed, uint32_t offsets[2])
+{
+   offsets[0] = indexed ? offsetof(VkDrawIndexedIndirectCommand, vertexOffset) :
+                          offsetof(VkDrawIndirectCommand, firstVertex);
+   offsets[1] = indexed ? offsetof(VkDrawIndexedIndirectCommand, firstInstance) :
+                          offsetof(VkDrawIndirectCommand, firstInstance);
+}
+
 static VkResult
 rd_gfx_indirect_params(struct rd_device *device, struct fd_ringbuffer *ring,
                         const struct rd_draw *draw)
 {
    const struct ir3_shader_variant *v = draw->pipeline->gfx->vs.v;
    VkDeviceSize src = draw->indirect->offset + draw->indirect_offset;
-   unsigned first = draw->indexed ? 12 : 8;
+   uint32_t offsets[2];
+   rd_indirect_draw_base_offsets(draw->indexed, offsets);
    if (v->need_driver_params) {
       const struct ir3_const_state *state = ir3_const_state(v);
       unsigned count = align(state->num_driver_params, 16);
@@ -2536,11 +2565,12 @@ rd_gfx_indirect_params(struct rd_device *device, struct fd_ringbuffer *ring,
          OUT_PKT7(ring, CP_MEM_TO_MEM, 5);
          OUT_RING(ring, 0);
          OUT_RELOC(ring, bo, offsetof(struct ir3_driver_params_vs, vtxid_base) + i * 4, 0, 0);
-         OUT_RELOC(ring, draw->indirect->memory->bo, src + first + i * 4, 0, 0);
+         OUT_RELOC(ring, draw->indirect->memory->bo, src + offsets[i], 0, 0);
       }
       OUT_PKT7(ring, CP_WAIT_MEM_WRITES, 0);
       OUT_WFI5(ring);
       unsigned base = state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+      /* count is dwords; A5xx native uploads use four-vec4 units. */
       OUT_PKT7(ring, CP_LOAD_STATE4, 3);
       OUT_RING(ring, CP_LOAD_STATE4_0_DST_OFF(base) | CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
                      CP_LOAD_STATE4_0_STATE_BLOCK(SB4_VS_SHADER) | CP_LOAD_STATE4_0_NUM_UNIT(count / 4));
@@ -2548,10 +2578,12 @@ rd_gfx_indirect_params(struct rd_device *device, struct fd_ringbuffer *ring,
       fd_bo_del(bo);
    }
    OUT_WFI5(ring);
-   OUT_PKT7(ring, CP_MEM_TO_REG, 3);
-   OUT_RING(ring, CP_MEM_TO_REG_0_REG(REG_A5XX_VFD_INDEX_OFFSET) | CP_MEM_TO_REG_0_CNT(2) |
-                  CP_MEM_TO_REG_0_WAIT_CACHE_FLUSH);
-   OUT_RELOC(ring, draw->indirect->memory->bo, src + first, 0, 0);
+   for (unsigned i = 0; i < 2; i++) {
+      OUT_PKT7(ring, CP_MEM_TO_REG, 3);
+      OUT_RING(ring, CP_MEM_TO_REG_0_REG(REG_A5XX_VFD_INDEX_OFFSET + i) |
+                     CP_MEM_TO_REG_0_CNT(1) | CP_MEM_TO_REG_0_WAIT_CACHE_FLUSH);
+      OUT_RELOC(ring, draw->indirect->memory->bo, src + offsets[i], 0, 0);
+   }
    return VK_SUCCESS;
 }
 
@@ -3096,7 +3128,8 @@ rd_submit_classify_render(struct rd_device *device, struct fd_submit *submit,
          if (resources->private_bo)
             fd_submit_set_bo_access(submit, resources->private_bo, FD_RELOC_FLAGS_INIT);
          for (unsigned i = 0; i < resources->resource_count; i++) {
-            if (!(resources->used_descriptors & (UINT64_C(1) << i)))
+            if (!((resources->used_descriptors | resources->resource_usage.descriptors) &
+                  (UINT64_C(1) << i)))
                continue;
             const struct rd_descriptor *descriptor = &draw->descriptors[stage][i];
             struct fd_bo *bo = NULL;
@@ -5082,14 +5115,14 @@ rd_render_add_clear(struct rd_command_buffer *command, struct rd_render *render,
                     VkRect2D rect, int color, VkImageAspectFlags aspects, VkClearValue value,
                     uint32_t layer_first, uint32_t layer_count)
 {
+   if (!rect.extent.width || !rect.extent.height)
+      return true;
    struct rd_device *device = container_of(command->vk.base.device, struct rd_device, vk);
    struct rd_pipeline *pipeline = rd_clear_pipeline(device);
    if (!pipeline) {
       rd_set_error(&command->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
       return false;
    }
-   if (!rect.extent.width || !rect.extent.height)
-      return true;
    struct rd_draw draw;
    rd_clear_draw(pipeline, rect, color, aspects, value, &draw);
    draw.layer_first = layer_first;
@@ -5130,12 +5163,15 @@ rd_CmdClearAttachments(VkCommandBuffer handle, uint32_t count, const VkClearAtta
       }
       for (uint32_t i = 0; i < count; i++) {
          const VkClearAttachment *a = &attachments[i];
-         if (a->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT)
-            rd_render_add_clear(command, render, rects[r].rect, a->colorAttachment, 0, a->clearValue,
-                                first, layers);
-         else
-            rd_render_add_clear(command, render, rects[r].rect, -1, a->aspectMask, a->clearValue,
-                                first, layers);
+         if (a->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {
+            if (!rd_render_add_clear(command, render, rects[r].rect, a->colorAttachment, 0,
+                                     a->clearValue, first, layers))
+               return;
+         } else {
+            if (!rd_render_add_clear(command, render, rects[r].rect, -1, a->aspectMask,
+                                     a->clearValue, first, layers))
+               return;
+         }
       }
    }
 }

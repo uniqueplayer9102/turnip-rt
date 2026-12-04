@@ -205,18 +205,13 @@ rd_execute_event(struct rd_device *device, enum rd_command_type type,
    if (type != RD_CMD_EVENT_WAIT)
       return rd_event_set_state(device, event, type == RD_CMD_EVENT_SET);
    VkResult result = VK_SUCCESS;
-   /* Match the queue's five-second GPU wait budget. A timeout is device
-    * failure, not VK_TIMEOUT (not a QueueSubmit result). Monotonic elapsed
-    * time prevents spurious wakes from extending the budget. */
-   const int64_t start = os_time_get_nano();
+   /* Host events have no Vulkan timeout: vkSetEvent may legally arrive at
+    * any later time. Short timed waits only poll for device loss; never
+    * apply the GPU watchdog budget to valid host synchronization. */
    mtx_lock(&event->mutex);
    while (!event->signaled) {
       if (vk_device_is_lost(&device->vk)) {
          result = VK_ERROR_DEVICE_LOST;
-         break;
-      }
-      if (os_time_get_nano() - start >= 5000000000ll) {
-         result = vk_device_set_lost(&device->vk, "Radish event wait timed out");
          break;
       }
       struct timespec deadline;

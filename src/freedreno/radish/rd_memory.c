@@ -51,8 +51,11 @@ rd_AllocateMemory(VkDevice handle, const VkMemoryAllocateInfo *info,
       uint32_t size = align64(info->allocationSize, 4096);
       uint32_t gem_handle;
       int fd = fd_device_fd(device->fd);
-      if (!msm_common_gem_new(fd, size, MSM_BO_CACHED, &gem_handle))
+      if (!msm_common_gem_new(fd, size, MSM_BO_CACHED, &gem_handle)) {
          memory->bo = fd_bo_from_handle(device->fd, gem_handle, size);
+         if (!memory->bo)
+            msm_common_gem_close(fd, gem_handle);
+      }
    } else {
       const struct wsi_memory_allocate_info *wsi_info =
          vk_find_struct_const(info->pNext, WSI_MEMORY_ALLOCATE_INFO_MESA);
@@ -126,9 +129,10 @@ rd_MapMemory2(VkDevice handle, const VkMemoryMapInfo *info, void **out)
 {
    VK_FROM_HANDLE(rd_device, device, handle);
    VK_FROM_HANDLE(rd_memory, memory, info->memory);
-   if (info->flags || memory->map || info->offset >= memory->vk.size ||
-       (info->size != VK_WHOLE_SIZE &&
-        (!info->size || info->size > memory->vk.size - info->offset)))
+   if (info->flags || memory->map || !info->size ||
+       (info->offset & (RD_MIN_MEMORY_MAP_ALIGNMENT - 1)) ||
+       info->offset >= memory->vk.size ||
+       (info->size != VK_WHOLE_SIZE && info->size > memory->vk.size - info->offset))
       return VK_ERROR_MEMORY_MAP_FAILED;
    if (fd_bo_cpu_prep(memory->bo, device->pipe,
                       FD_BO_PREP_READ | FD_BO_PREP_WRITE))
@@ -159,7 +163,8 @@ static bool
 rd_mapped_range_size(const struct rd_memory *memory, const VkMappedMemoryRange *range,
                      VkDeviceSize *size)
 {
-   if (!memory->map || range->offset < memory->map_offset || range->offset >= memory->map_end)
+   if (!memory->map || !range->size ||
+       range->offset < memory->map_offset || range->offset >= memory->map_end)
       return false;
    VkDeviceSize remaining = memory->map_end - range->offset;
    *size = range->size == VK_WHOLE_SIZE ? remaining : range->size;
@@ -172,11 +177,11 @@ rd_FlushMappedMemoryRanges(VkDevice handle, uint32_t count,
 {
    for (uint32_t i = 0; i < count; i++) {
       VK_FROM_HANDLE(rd_memory, memory, ranges[i].memory);
-      if (!memory->cached)
-         continue;
       VkDeviceSize size;
       if (!rd_mapped_range_size(memory, &ranges[i], &size))
          return VK_ERROR_MEMORY_MAP_FAILED;
+      if (!memory->cached)
+         continue;
       util_flush_range((uint8_t *)memory->map + ranges[i].offset, size);
    }
    __sync_synchronize();
@@ -190,11 +195,11 @@ rd_InvalidateMappedMemoryRanges(VkDevice handle, uint32_t count,
    VK_FROM_HANDLE(rd_device, device, handle);
    for (uint32_t i = 0; i < count; i++) {
       VK_FROM_HANDLE(rd_memory, memory, ranges[i].memory);
-      if (!memory->cached)
-         continue;
       VkDeviceSize size;
       if (!rd_mapped_range_size(memory, &ranges[i], &size))
          return VK_ERROR_MEMORY_MAP_FAILED;
+      if (!memory->cached)
+         continue;
       if (fd_bo_cpu_prep(memory->bo, device->pipe, FD_BO_PREP_READ))
          return VK_ERROR_DEVICE_LOST;
       util_flush_inval_range((uint8_t *)memory->map + ranges[i].offset, size);

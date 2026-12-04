@@ -167,6 +167,10 @@ rd_image_texel_size(VkFormat format)
    }
 }
 
+/* Render-target support is narrower than rd_resource_format()'s sampled
+ * support. RB lookup uses vk_format_to_pipe_format(), including aliases;
+ * a sampled-only swizzle or a similarly named table entry is not enough.
+ * radish_storage_format_audit.py checks this list against the real mappings. */
 static bool
 rd_image_color_attachment_supported(VkFormat format)
 {
@@ -213,9 +217,6 @@ rd_image_color_attachment_supported(VkFormat format)
    case VK_FORMAT_R5G6B5_UNORM_PACK16:
    case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
    case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
-   case VK_FORMAT_A8B8G8R8_SNORM_PACK32:
-   case VK_FORMAT_A8B8G8R8_UINT_PACK32:
-   case VK_FORMAT_A8B8G8R8_SINT_PACK32:
    case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
    case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
    case VK_FORMAT_A2R10G10B10_UINT_PACK32:
@@ -310,52 +311,15 @@ rd_image_required_blit_src(VkFormat format)
 static bool
 rd_image_required_blit_dst(VkFormat format)
 {
-   switch (format) {
-   case VK_FORMAT_R5G6B5_UNORM_PACK16:
-   case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
-   case VK_FORMAT_R8_UNORM:
-   case VK_FORMAT_R8_UINT:
-   case VK_FORMAT_R8_SINT:
-   case VK_FORMAT_R8G8_UNORM:
-   case VK_FORMAT_R8G8_UINT:
-   case VK_FORMAT_R8G8_SINT:
-   case VK_FORMAT_R8G8B8A8_UNORM:
-   case VK_FORMAT_R8G8B8A8_UINT:
-   case VK_FORMAT_R8G8B8A8_SINT:
-   case VK_FORMAT_R8G8B8A8_SRGB:
-   case VK_FORMAT_B8G8R8A8_UNORM:
-   case VK_FORMAT_B8G8R8A8_SRGB:
-   case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
-   case VK_FORMAT_A8B8G8R8_UINT_PACK32:
-   case VK_FORMAT_A8B8G8R8_SINT_PACK32:
-   case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
-   case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
-   case VK_FORMAT_A2B10G10R10_UINT_PACK32:
-   case VK_FORMAT_R16_UINT:
-   case VK_FORMAT_R16_SINT:
-   case VK_FORMAT_R16_SFLOAT:
-   case VK_FORMAT_R16G16_UINT:
-   case VK_FORMAT_R16G16_SINT:
-   case VK_FORMAT_R16G16_SFLOAT:
-   case VK_FORMAT_R16G16B16A16_UINT:
-   case VK_FORMAT_R16G16B16A16_SINT:
-   case VK_FORMAT_R16G16B16A16_SFLOAT:
-   case VK_FORMAT_R32_UINT:
-   case VK_FORMAT_R32_SINT:
-   case VK_FORMAT_R32_SFLOAT:
-   case VK_FORMAT_R32G32_UINT:
-   case VK_FORMAT_R32G32_SINT:
-   case VK_FORMAT_R32G32_SFLOAT:
-   case VK_FORMAT_R32G32B32A32_UINT:
-   case VK_FORMAT_R32G32B32A32_SINT:
-   case VK_FORMAT_R32G32B32A32_SFLOAT:
-      return true;
-   default:
-      return false;
-   }
+   /* Every renderable format can be written by the blit paths. Keep this in
+    * lockstep with color support instead of duplicating a lossy format list. */
+   return rd_image_color_attachment_supported(format);
 }
 
-static bool
+/* Vertex input has its own VFMT path. Sampled/RB support, including a
+ * similarly named texture entry, must not be used to infer vertex support.
+ * radish_storage_format_audit.py also checks these declarations. */
+bool
 rd_image_required_vertex_buffer(VkFormat format)
 {
    switch (format) {
@@ -373,10 +337,10 @@ rd_image_required_vertex_buffer(VkFormat format)
    case VK_FORMAT_R8G8B8A8_SINT:
    case VK_FORMAT_B8G8R8A8_UNORM:
    case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
-   case VK_FORMAT_A8B8G8R8_SNORM_PACK32:
-   case VK_FORMAT_A8B8G8R8_UINT_PACK32:
-   case VK_FORMAT_A8B8G8R8_SINT_PACK32:
+   case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+   case VK_FORMAT_A2R10G10B10_UINT_PACK32:
    case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+   case VK_FORMAT_A2B10G10R10_UINT_PACK32:
    case VK_FORMAT_R16_UNORM:
    case VK_FORMAT_R16_SNORM:
    case VK_FORMAT_R16_UINT:
@@ -404,6 +368,7 @@ rd_image_required_vertex_buffer(VkFormat format)
    case VK_FORMAT_R32G32B32A32_UINT:
    case VK_FORMAT_R32G32B32A32_SINT:
    case VK_FORMAT_R32G32B32A32_SFLOAT:
+   case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
       return true;
    default:
       return false;
@@ -563,8 +528,9 @@ rd_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice handle, VkFormat format,
       attachment |= VK_FORMAT_FEATURE_BLIT_SRC_BIT;
    if (rd_image_required_blit_dst(format))
       attachment |= VK_FORMAT_FEATURE_BLIT_DST_BIT;
-   VkFormatFeatureFlags linear_blit = rd_image_required_blit_dst(format) ?
-      VK_FORMAT_FEATURE_BLIT_DST_BIT : 0;
+   VkFormatFeatureFlags linear_blit =
+      (rd_image_required_blit_src(format) ? VK_FORMAT_FEATURE_BLIT_SRC_BIT : 0) |
+      (rd_image_required_blit_dst(format) ? VK_FORMAT_FEATURE_BLIT_DST_BIT : 0);
    if (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
       attachment |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
       if (rd_image_color_blend_supported(format))
@@ -1343,6 +1309,8 @@ rd_CreateSamplerYcbcrConversion(VkDevice handle, const VkSamplerYcbcrConversionC
 {
    VK_FROM_HANDLE(rd_device, device, handle);
    *out = VK_NULL_HANDLE;
+   if (!device->vk.enabled_features.samplerYcbcrConversion)
+      return VK_ERROR_FEATURE_NOT_PRESENT;
    if (!rd_ycbcr_format_supported(info->format) ||
        info->ycbcrModel > VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_2020 ||
        info->ycbcrRange > VK_SAMPLER_YCBCR_RANGE_ITU_NARROW ||
@@ -1386,12 +1354,23 @@ rd_CreateSamplerYcbcrConversion(VkDevice handle, const VkSamplerYcbcrConversionC
    return VK_SUCCESS;
 }
 
+static bool
+rd_sampler_pnext_supported(const VkSamplerCreateInfo *info, bool ycbcr_enabled)
+{
+   for (const VkBaseInStructure *next = info->pNext; next; next = next->pNext)
+      if (next->sType != VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_INFO || !ycbcr_enabled)
+         return false;
+   return true;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 rd_CreateSampler(VkDevice handle, const VkSamplerCreateInfo *info,
                   const VkAllocationCallbacks *allocator, VkSampler *out)
 {
    VK_FROM_HANDLE(rd_device, device, handle);
    *out = VK_NULL_HANDLE;
+   if (!rd_sampler_pnext_supported(info, device->vk.enabled_features.samplerYcbcrConversion))
+      return VK_ERROR_FEATURE_NOT_PRESENT;
    const VkSamplerYcbcrConversionInfo *conversion_info =
       vk_find_struct_const(info->pNext, SAMPLER_YCBCR_CONVERSION_INFO);
    VK_FROM_HANDLE(vk_ycbcr_conversion, conversion, conversion_info ? conversion_info->conversion : VK_NULL_HANDLE);
@@ -1632,8 +1611,9 @@ rd_record_buffer_image(struct rd_command_buffer *command, struct rd_buffer *buff
       uint32_t cpp = vk_format_get_blocksize(format);
       /* Depth/stencil: single-aspect formats copy texels as they are stored.
        * The depth aspect of D24S8 is stored and copied as X8_D24 words; on
-       * the way in, the stencil byte of each word is preserved. The stencil
-       * aspect of D24S8 would need repacking and is not supported.
+       * the way in, the stencil byte of each word is preserved. Stencil uses
+       * the lane-strided path below: packed buffer bytes map to/from byte 3
+       * of each image word.
        */
       uint32_t copy_mask = 0;
       bool stencil_lane = false;

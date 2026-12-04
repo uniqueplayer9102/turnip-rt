@@ -64,7 +64,9 @@ rd_robust_store(nir_builder *b, nir_intrinsic_instr *intr,
                   struct rd_robust_state *state)
 {
    uint32_t bits = nir_src_bit_size(intr->src[0]);
-   if ((bits != 8 && bits != 16 && bits != 32) || intr->src[2].ssa->bit_size != 32) {
+   if ((bits != 8 && bits != 16 && bits != 32) || intr->src[2].ssa->bit_size != 32 ||
+       nir_intrinsic_offset_shift(intr)) {
+      /* The bounds expression below is in bytes, just like the load path. */
       state->failed = true;
       return false;
    }
@@ -88,7 +90,8 @@ static bool
 rd_robust_atomic(nir_builder *b, nir_intrinsic_instr *intr,
                    struct rd_robust_state *state)
 {
-   if (intr->def.bit_size != 32 || intr->src[1].ssa->bit_size != 32) {
+   if (intr->def.bit_size != 32 || intr->src[1].ssa->bit_size != 32 ||
+       nir_intrinsic_offset_shift(intr)) {
       state->failed = true;
       return false;
    }

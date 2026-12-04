@@ -80,8 +80,9 @@ Input attachments occupy texture slots 16–19. `TPL1_FS_TEX_COUNT` is an unsign
 included by `src/freedreno/common/fd5_hw.h`; 20 is representable without truncation.
 This register evidence does not establish A506 execution correctness for those
 slots: input-attachment rendering still requires hardware validation.
-Queue event waits have the same five-second failure budget as GPU waits; expiry
-marks the device lost rather than allowing a hoisted wait to stall indefinitely.
+Queue event waits have no host-side timeout: Vulkan permits `vkSetEvent` to
+arbitrarily lag its wait. Short condition waits poll for device loss without
+applying the five-second GPU watchdog budget to valid host synchronization.
 
 ## Building
 
@@ -118,10 +119,19 @@ values; a running compositor can also be switched to bypass with a marker file
 | `RADISH_DEBUG_QUERIES` | `0` | log query activity |
 | `RADISH_RENDER_QUERY_DEBUG` | `0` | log per-draw render query counters |
 | `RADISH_RESOURCE_DIAGNOSTICS` | `0` | dump resource/sampler/image descriptor words |
+| `RADISH_READONLY_BO_TRACKING` | `0` | opt-in submit-time access classification for shader, sampled/storage, attachment, and timing BOs |
 | `RADISH_PROFILE` | `0` | per-command CPU/submit timing to stderr |
 | `RADISH_GPU_ELAPSED` | unset | `1` + `RADISH_PROFILE=1`: [`rd_gpu_elapsed_prepare`](src/freedreno/radish/rd_queue.c), [`rd_execute_dispatch`](src/freedreno/radish/rd_queue.c) |
 | `RADISH_GPU_ELAPSED_CALIBRATION` | unset | `mad`, `mad-unroll4`, `copy`, `shared-hot`, `packed-a`: [`rd_execute_dispatch`](src/freedreno/radish/rd_queue.c) |
 | `RADISH_TRACE` | unset | path to write a GPU/CPU trace file |
+
+`RADISH_TRACE` writes a versioned text stream. `Q` records when retired timestamp
+slots are resolved. Each `C` record describes one command: `host_start` is an
+absolute host timestamp, while `host`, `flush`, `wait`, and `gpu` are durations
+in nanoseconds. `gpu_first` and `gpu_last` remain raw GPU ticks for correlation;
+`slots` counts submits attributed to the command, and `invalid` counts missing,
+zero, or reversed timestamp pairs excluded from `gpu`. Timestamp slots are read
+only after their submits retire.
 
 ### Render path
 
@@ -144,6 +154,7 @@ values; a running compositor can also be switched to bypass with a marker file
 | `RADISH_GMEM_FP16_SUBPASS` | `0` | experimental: run an eligible FP16 → BGRA8 two-subpass render tile by tile and fetch the FP16 input from GMEM |
 | `RADISH_LOCAL_READ_PROTOTYPE` | `0` | experimental: with `RADISH_GMEM_FP16_SUBPASS=1`, also allow RGBA8 UNORM consumers and up to 64 producer draws; not extension support |
 | `RADISH_NO_COVERAGE_PASS` | `0` | disable the coverage pass used by some query paths |
+| `RADISH_ASYNC_DEPTH_STENCIL` | `0` | allow eligible tiled depth/stencil renders into the deferred submit window; `0` completes them synchronously |
 
 ### Transfers / copies
 
@@ -169,11 +180,15 @@ values; a running compositor can also be switched to bypass with a marker file
 | `RADISH_WSI_FIFO_NO_THROTTLE` | unset | `1`: skip Mesa's legacy frame-callback FIFO throttle on compositors without `wp_fifo_manager_v1` (raises FPS, still presents at VSync) |
 | `RADISH_ASYNC_QUEUE_SYNC` | `0` | pass sync-file fences to MSM instead of CPU-waiting each submit |
 | `RADISH_ASYNC_QUEUE_SYNC_DEBUG` | `0` | log async submit/skip decisions |
+| `RADISH_ASYNC_RENDER_FENCE` | `1` | allow an eligible tail render in an async submit to export its GPU fence; `0` forces the CPU signal fallback |
+| `RADISH_FENCE_DEBUG` | `0` | log input-fence and shared-buffer fence state around low-level submits |
 | `RADISH_COMPUTE_TAIL_FENCE` | `0` | request a fence fd only on the final batch of an eligible direct compute dispatch at the end of a non-async submit |
 | `RADISH_NATIVE_INDIRECT` | `0` | experimental: execute eligible short, barrier-free SSBO indirect compute kernels without CPU argument readback; opt-in pending broader workload validation |
 | `RADISH_NATIVE_INDIRECT_DEBUG` | `0` | log native/CPU indirect selection and execution result; diagnostics only |
 | `RADISH_NATIVE_DRAW_INDIRECT` | `0` | experimental GPU-native indexed/nonindexed indirect drawing for eligible query-free color-only sysmem renders; unsupported renders use CPU resolution |
 | `RADISH_DRAW_INDIRECT_DEBUG` | `0` | log native/CPU indirect draw selection; diagnostics only |
+| `RADISH_SUBMIT_TIMING` | `0` | print per-render host execution time, depth/stencil presence, async selection, and result |
+| `RADISH_WAIT_TIMING` | `0` | print detailed submit-window wait timings and low-level/Vulkan submit IDs |
 | `RADISH_SUBMIT_DIAG` | `0` | per-submit CPU summary: async selection, fence outcomes, command time, and submit/wait costs |
 | `RADISH_SUBMIT_DIAG_EVERY` | `1` | log only every Nth submit when `RADISH_SUBMIT_DIAG` is on |
 | `RADISH_PENDING_KERNEL_WAIT` | `1` | where supported, sleep in the kernel until a binary fence is installed, without waiting for GPU completion; `0` uses the legacy fallback |
@@ -334,8 +349,8 @@ render node's syncobj support includes the required timeline features.
 `KHR_present_id` and `KHR_present_wait` require both graphics and timeline
 support. `EXT_multi_draw` is graphics-only; swapchain, swapchain maintenance,
 incremental present, and display timing extensions are disabled in compute-only
-mode. The five-second queue event-wait budget ends in `VK_ERROR_DEVICE_LOST`
-and marks the device lost; it is not a recoverable `VK_TIMEOUT`.
+mode. Queue event waits do not expire while the device remains healthy; an
+actual device loss interrupts their short condition-wait polling cycles.
 
 For YCbCr conversion, put the sampler in `pImmutableSamplers` on a combined
 image sampler binding and use an image view with the same conversion state.
@@ -416,6 +431,8 @@ unsupported hardware state:
   additional texture coordinate/descriptor cases are not yet validated.
 - Sampled array and cube-array images whose layer pitch cannot be encoded by
   the native texture descriptor are rejected at image creation.
+  `RADISH_SW_TEXEL_FETCH` changes dispatch lowering only for images already
+  accepted by creation/import validation; it does not relax that pitch check.
 
 ## Related repository
 

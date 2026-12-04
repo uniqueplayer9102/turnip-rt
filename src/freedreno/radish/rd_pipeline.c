@@ -89,6 +89,8 @@ rd_pipeline_resource(void *data, uint32_t set, uint32_t binding, uint32_t elemen
       return NULL;
    uint32_t slot = pipeline->resource_count++;
    struct rd_nir_resource_binding *resource = &pipeline->resources[slot];
+   /* One entry owns one descriptor-array element. Every hardware slot below
+    * is already resolved; lowering must not add that element's index again. */
    *resource = (struct rd_nir_resource_binding) {
       .descriptor_set = set, .binding = binding, .array_element = element,
       .logical_slot = found->slot + element, .descriptor_slot = slot, .type = found->type,
@@ -136,6 +138,15 @@ rd_pipeline_ycbcr_conversion(const void *data, uint32_t set, uint32_t binding, u
    return NULL;
 }
 
+static bool
+rd_resource_element_add(uint32_t *element, uint32_t add)
+{
+   if (*element > UINT32_MAX - add)
+      return false;
+   *element += add;
+   return true;
+}
+
 static const struct rd_nir_resource_binding *
 rd_buffer_resource(struct rd_pipeline *pipeline, nir_def *index)
 {
@@ -145,14 +156,16 @@ rd_buffer_resource(struct rd_pipeline *pipeline, nir_def *index)
       if (intr->intrinsic == nir_intrinsic_vulkan_resource_index) {
          if (!nir_src_is_const(intr->src[0]))
             return NULL;
-         element += nir_src_as_uint(intr->src[0]);
+         if (!rd_resource_element_add(&element, nir_src_as_uint(intr->src[0])))
+            return NULL;
          return rd_pipeline_resource(pipeline, nir_intrinsic_desc_set(intr),
                                        nir_intrinsic_binding(intr), element);
       }
       if (intr->intrinsic != nir_intrinsic_vulkan_resource_reindex ||
           !nir_src_is_const(intr->src[1]))
          return NULL;
-      element += nir_src_as_uint(intr->src[1]);
+      if (!rd_resource_element_add(&element, nir_src_as_uint(intr->src[1])))
+         return NULL;
       index = intr->src[0].ssa;
    }
    return NULL;
@@ -415,6 +428,10 @@ rd_compile_pipeline(struct rd_device *device, struct rd_pipeline *pipeline,
                const nir_tex_instr *tex = nir_instr_as_tex(instr);
                if (tex->is_array || tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE) {
                   pipeline->sampling_nir = nir_shader_clone(NULL, nir);
+                  if (!pipeline->sampling_nir) {
+                     ralloc_free(nir);
+                     return VK_ERROR_OUT_OF_HOST_MEMORY;
+                  }
                   goto saved_sampling_nir;
                }
             }
@@ -486,8 +503,10 @@ static VkResult
 rd_upload_pipeline(struct rd_device *device, struct rd_pipeline *pipeline)
 {
    struct ir3_shader_variant *v = pipeline->variant;
-   if (v->image_mapping.tex_base + v->image_mapping.num_tex > 32 ||
-       pipeline->buffer_count + pipeline->resource_usage.image_count > 32 ||
+   if (v->image_mapping.tex_base > 32 ||
+       v->image_mapping.num_tex > 32 - v->image_mapping.tex_base ||
+       pipeline->buffer_count > 32 ||
+       pipeline->resource_usage.image_count > 32 - pipeline->buffer_count ||
        !v->local_size[0] || !v->local_size[1] || !v->local_size[2] ||
        (uint64_t)v->local_size[0] * v->local_size[1] * v->local_size[2] > RD_MAX_WORKGROUP_INVOCATIONS)
       return rd_pipeline_unsupported(__LINE__);
@@ -608,6 +627,11 @@ rd_sampling_compile(struct rd_device *device, struct rd_pipeline *source,
    pipeline->sampling_buffer = pipeline->buffer_count++;
    pipeline->buffer_descriptors[pipeline->sampling_buffer] = UINT32_MAX;
    nir_shader *nir = nir_shader_clone(NULL, source->sampling_nir);
+   if (!nir) {
+      rd_destroy_pipeline(device, pipeline, NULL);
+      vk_free(&device->vk.alloc, entry);
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
    if (!rd_nir_lower_array_fetch(nir, key, pipeline->sampling_buffer)) {
       ralloc_free(nir);
       rd_destroy_pipeline(device, pipeline, NULL);

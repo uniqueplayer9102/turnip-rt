@@ -146,6 +146,11 @@ if with_radish_vk
     args : files('tests/radish_validator_property_test.py'),
     suite : ['freedreno', 'radish'],
   )
+  test('radish-storage-format-audit',
+    prog_python,
+    args : files('tests/radish_storage_format_audit.py'),
+    suite : ['freedreno', 'radish'],
+  )
   test('radish-sanitizers',
     prog_python,
     args : files('tests/radish_sanitizer_test.py'),

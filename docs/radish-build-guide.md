@@ -55,8 +55,16 @@ Two layers exist:
 ```sh
 cd /home/uni/turnip-rt
 python3 src/freedreno/tests/radish_correctness_unit_test.py --include include
+python3 src/freedreno/tests/radish_storage_format_audit.py
 meson test -C /home/uni/turnip-rt-build-radish.000ecfma --suite radish --print-errorlogs
 ```
+
+The storage-format audit needs no compiler or GPU: it checks the public storage
+predicate against the NIR allowlist and verifies color-attachment, blend, and
+vertex declarations against RB/VFMT entries using `vk_format.c` and YAML aliases.
+It also compares all 203 copied A5xx table entries field-for-field with Gallium
+and verifies that the 22-entry native storage subset matches between NIR lowering
+and descriptor format selection.
 
 `radish_correctness_unit_test.py` extracts static helpers from driver sources
 into temporary headers, compiles them with `cc`/`c++` under `-Wall -Wextra
@@ -68,8 +76,35 @@ the test file.
 
 The Radish suite also runs the FP16 layout, GMEM clear/damage, multi-draw and
 NIR subword-access regression tests. None of these host tests needs a GPU.
+Additional extracted-helper coverage includes indirect-draw argument layouts,
+query result sizing and overflow, mapped ranges, image-transfer bounds, texture
+mapping ranges, and format feature bits. Behavioral regressions also cover all
+six built-in border-color entries, patterned/coalesced CPU image clears,
+sync-file wait merging and error cleanup, delayed host-event signaling, cached
+GEM wrapper-failure cleanup, descriptor-array slot resolution and stale-cache
+rejection, checked resource/vertex offsets, VFMT validation, uniform/storage
+buffer range limits, workgroup depth limits, recording/execution transfer usage
+and source/destination memory/BO validation, including destination-BO failure
+and exact-fit source/destination binding offsets, with harness guards for both,
+zero-sized copy/fill handling,
+type-specific null-data/alignment/size checks, with buffer and memory bounds
+enlarged together so the 64 KiB update limit is not masked, and zero-count
+indexed no-ops. Newer cases cover mapping alignment and coherent-range
+validation, DMA-BUF ownership/failure cleanup, shifted robust-buffer offsets,
+invalid trace timestamps, precise-query feature gating, cached native resource
+layouts/linkage/register/instruction bounds, immediate-constant padding, and
+zero-work dispatch limit validation.
+These checks complement, but do not replace, GPU readback and CTS testing.
 
-Focused sanitizer checks run actual event-hoisting and cache-metadata helpers:
+On Nura, do not run this compiler harness or the sanitizers. Limit phone-side
+work to source extraction/AST checks, `git diff --check`, and the no-build
+storage-format audit; a PC agent must compile and execute the C/C++ tests.
+Use `python3 src/freedreno/tests/radish_correctness_unit_test.py --source-only`
+for the complete source assertion and mock-generation pass. It returns before
+all compiler/test-binary invocations and retains its temporary files for review.
+
+Focused sanitizer checks run actual event-hoisting, cache-metadata, attachment-`NONE`,
+resource-preflight, and storage-descriptor helpers:
 
 ```sh
 python3 src/freedreno/tests/radish_sanitizer_test.py

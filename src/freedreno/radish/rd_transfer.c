@@ -1,10 +1,13 @@
 #include "rd_private.h"
 
+/* Empty transfers may become no-ops only after usage, backing, and bounds
+ * have all been validated. */
 static bool
 rd_transfer_range(struct rd_command_buffer *command, struct rd_buffer *buffer,
                    VkDeviceSize offset, VkDeviceSize size)
 {
-   if (!buffer || offset > buffer->vk.size || size > buffer->vk.size - offset) {
+   if (!buffer || !buffer->memory || !buffer->memory->bo ||
+       offset > buffer->vk.size || size > buffer->vk.size - offset) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
       return false;
    }
@@ -18,10 +21,17 @@ rd_CmdCopyBuffer(VkCommandBuffer handle, VkBuffer src_handle, VkBuffer dst_handl
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_buffer, src, src_handle);
    VK_FROM_HANDLE(rd_buffer, dst, dst_handle);
+   if (!src || !(src->vk.usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT) ||
+       !dst || !(dst->vk.usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    for (uint32_t i = 0; i < count; i++) {
       if (!rd_transfer_range(command, src, regions[i].srcOffset, regions[i].size) ||
           !rd_transfer_range(command, dst, regions[i].dstOffset, regions[i].size))
          return;
+      if (!regions[i].size)
+         continue;
       struct rd_command *recorded = rd_command_append(command, RD_CMD_COPY);
       if (!recorded)
          return;
@@ -55,7 +65,7 @@ rd_CmdFillBuffer(VkCommandBuffer handle, VkBuffer dst_handle, VkDeviceSize offse
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_buffer, dst, dst_handle);
-   if (!dst) {
+   if (!dst || !(dst->vk.usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
       return;
    }
@@ -65,7 +75,7 @@ rd_CmdFillBuffer(VkCommandBuffer handle, VkBuffer dst_handle, VkDeviceSize offse
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
       return;
    }
-   if (!rd_transfer_range(command, dst, offset, size))
+   if (!rd_transfer_range(command, dst, offset, size) || !size)
       return;
    struct rd_command *recorded = rd_command_append(command, RD_CMD_FILL);
    if (recorded)
@@ -80,7 +90,8 @@ rd_CmdUpdateBuffer(VkCommandBuffer handle, VkBuffer dst_handle,
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_buffer, dst, dst_handle);
-   if (!data || !size || size > 65536 || (offset & 3) || (size & 3) ||
+   if (!dst || !(dst->vk.usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT) ||
+       !data || !size || size > 65536 || (offset & 3) || (size & 3) ||
        !rd_transfer_range(command, dst, offset, size)) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
       return;

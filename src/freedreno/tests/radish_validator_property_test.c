@@ -372,6 +372,8 @@ static bool
 reference_workgroup(VkPipelineShaderStageCreateFlags flags,
                     const uint32_t size[3], uint32_t max_invocations)
 {
+   if (size[2] > RD_MAX_WORKGROUP_DEPTH)
+      return false;
    uint32_t remaining = max_invocations;
    for (unsigned i = 0; i < 3; i++) {
       if (!size[i] || size[i] > remaining)

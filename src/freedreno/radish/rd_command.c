@@ -97,7 +97,7 @@ rd_BeginCommandBuffer(VkCommandBuffer handle, const VkCommandBufferBeginInfo *in
       vk_find_struct_const(info->pNext, DEVICE_GROUP_COMMAND_BUFFER_BEGIN_INFO);
    if (group && group->deviceMask != 1)
       return VK_ERROR_INITIALIZATION_FAILED;
-   rd_command_reset(&command->vk, 0);
+   /* The runtime calls rd_command_reset() when reusing a recording. */
    vk_command_buffer_begin(&command->vk, info);
    command->render_continue = command->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
       (info->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT);
@@ -407,10 +407,12 @@ rd_CmdPushConstants(VkCommandBuffer handle, VkPipelineLayout layout,
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, layout);
-   /* Only compute and graphics stages have radish pipelines that can read
-    * push constants; reject stage sets that would otherwise be dropped. */
+   /* Only compute, vertex, and fragment stages have Radish pipelines that
+    * can read push constants; never silently drop any other stage. */
+   const VkShaderStageFlags supported = VK_SHADER_STAGE_COMPUTE_BIT |
+      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
    if (!values || !size || ((offset | size) & 3) ||
-       !(stages & (VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_ALL_GRAPHICS)) ||
+       (stages & ~supported) || !(stages & supported) ||
        offset >= RD_MAX_PUSH_CONSTANTS_SIZE || size > RD_MAX_PUSH_CONSTANTS_SIZE - offset ||
        !rd_push_constants_covered(pipeline_layout, stages, offset, size)) {
       if (debug_get_bool_option("RADISH_DEBUG_ERRORS", false)) {
@@ -429,6 +431,7 @@ rd_CmdPushConstants(VkCommandBuffer handle, VkPipelineLayout layout,
    }
    if (stages & VK_SHADER_STAGE_COMPUTE_BIT)
       memcpy((uint8_t *)command->push + offset, values, size);
+   /* Validation has already reduced graphics stages to vertex and/or fragment. */
    if (stages & VK_SHADER_STAGE_ALL_GRAPHICS)
       memcpy((uint8_t *)command->gfx_push + offset, values, size);
 }
@@ -466,16 +469,22 @@ rd_record_dispatch(struct rd_command_buffer *command)
    return dispatch;
 }
 
+static bool
+rd_dispatch_grid_valid(uint32_t x, uint32_t y, uint32_t z)
+{
+   return x <= 65535 && y <= 65535 && z <= 65535;
+}
+
 VKAPI_ATTR void VKAPI_CALL
 rd_CmdDispatch(VkCommandBuffer handle, uint32_t x, uint32_t y, uint32_t z)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
-   if (!x || !y || !z)
-      return;
-   if (x > 65535 || y > 65535 || z > 65535) {
+   if (!rd_dispatch_grid_valid(x, y, z)) {
       rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
       return;
    }
+   if (!x || !y || !z)
+      return;
    struct rd_dispatch_record *dispatch = rd_record_dispatch(command);
    if (!dispatch)
       return;
@@ -490,6 +499,7 @@ rd_CmdDispatchBase(VkCommandBuffer handle, uint32_t bx, uint32_t by, uint32_t bz
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    if (bx >= 65535 || by >= 65535 || bz >= 65535 ||
+       !rd_dispatch_grid_valid(x, y, z) ||
        x > 65535 - bx || y > 65535 - by || z > 65535 - bz) {
       rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
       return;
@@ -569,6 +579,7 @@ rd_CmdExecuteCommands(VkCommandBuffer handle, uint32_t count,
       memset(primary->bind[i].gtk_ycbcr_tagged, 0, sizeof(primary->bind[i].gtk_ycbcr_tagged));
    }
    memset(primary->push, 0, sizeof(primary->push));
+   memset(primary->gfx_push, 0, sizeof(primary->gfx_push));
 }
 
 VKAPI_ATTR void VKAPI_CALL

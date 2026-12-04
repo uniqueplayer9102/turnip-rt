@@ -199,10 +199,16 @@ rd_CreateDescriptorSetLayout(VkDevice handle,
 static const struct rd_binding *
 rd_find_binding(struct rd_set_layout *layout, uint32_t binding)
 {
-   for (uint32_t i = 0; i < layout->binding_count; i++)
-      if (layout->bindings[i].binding == binding)
-         return &layout->bindings[i];
-   return NULL;
+   uint32_t first = 0, last = layout->binding_count;
+   while (first < last) {
+      uint32_t middle = first + (last - first) / 2;
+      if (layout->bindings[middle].binding < binding)
+         first = middle + 1;
+      else
+         last = middle;
+   }
+   return first < layout->binding_count && layout->bindings[first].binding == binding ?
+      &layout->bindings[first] : NULL;
 }
 
 static bool
@@ -211,16 +217,21 @@ rd_descriptor_span_valid(const struct rd_set_layout *layout, uint32_t first,
 {
    if (first > layout->descriptor_count || count > layout->descriptor_count - first)
       return false;
+   /* Layout bindings have ascending, non-overlapping slots. Walk them once
+    * instead of rescanning the whole layout for every descriptor element. */
+   uint32_t index = 0;
    for (uint32_t slot = first; slot < first + count; slot++) {
-      const struct rd_binding *binding = NULL;
-      for (uint32_t i = 0; i < layout->binding_count; i++) {
-         const struct rd_binding *candidate = &layout->bindings[i];
-         if (slot >= candidate->slot && slot - candidate->slot < candidate->count) {
-            binding = candidate;
+      while (index < layout->binding_count) {
+         const struct rd_binding *candidate = &layout->bindings[index];
+         if (slot < candidate->slot || slot - candidate->slot < candidate->count)
             break;
-         }
+         index++;
       }
-      if (!binding || binding->type != type)
+      if (index == layout->binding_count)
+         return false;
+      const struct rd_binding *binding = &layout->bindings[index];
+      if (slot < binding->slot || slot - binding->slot >= binding->count ||
+          binding->type != type)
          return false;
    }
    return true;
@@ -231,15 +242,21 @@ rd_immutable_sampler(const struct rd_set_layout *layout, uint32_t slot)
 {
    if (!layout->immutable_count)
       return NULL;
-   for (uint32_t i = 0; i < layout->binding_count; i++) {
-      const struct rd_binding *binding = &layout->bindings[i];
-      if (slot >= binding->slot && slot - binding->slot < binding->count) {
-         if (binding->immutable_offset != UINT32_MAX)
-            return &layout->immutable_sampler_states[binding->immutable_offset + slot - binding->slot];
-         return NULL;
-      }
+   /* Find the last binding whose first slot is at or before this slot. */
+   uint32_t first = 0, last = layout->binding_count;
+   while (first < last) {
+      uint32_t middle = first + (last - first) / 2;
+      if (layout->bindings[middle].slot <= slot)
+         first = middle + 1;
+      else
+         last = middle;
    }
-   return NULL;
+   if (!first)
+      return NULL;
+   const struct rd_binding *binding = &layout->bindings[first - 1];
+   if (slot - binding->slot >= binding->count || binding->immutable_offset == UINT32_MAX)
+      return NULL;
+   return &layout->immutable_sampler_states[binding->immutable_offset + slot - binding->slot];
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL

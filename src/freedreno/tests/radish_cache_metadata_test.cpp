@@ -1,6 +1,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <cstdio>
 #include <cstring>
 #include <vulkan/vulkan_core.h>
@@ -48,13 +49,15 @@ struct rd_pipeline {
 };
 struct ir3_ibo_mapping { uint32_t num_tex, tex_base; uint8_t tex_to_image[32]; };
 struct ir3_shader_variant {
-   struct { uint8_t slot, regid, compmask, inloc; } inputs[64], outputs[64];
-   uint32_t inputs_count, outputs_count, num_ssbos;
+   uint32_t instrlen, shared_size;
+   struct { uint32_t size; int8_t max_reg, max_half_reg; } info;
+   struct { uint8_t slot, regid, compmask, inloc; bool bary; } inputs[44], outputs[34];
+   uint32_t inputs_count, outputs_count, num_ssbos, total_in;
    ir3_ibo_mapping image_mapping;
 };
 struct ir3_const_state {
    struct { uint32_t count, mask, off[16]; } image_dims;
-   struct { uint32_t num_enabled, range[8]; } ubo_state;
+   struct { uint32_t num_enabled, range[32]; } ubo_state;
    uint32_t ssbo_size_mask, ssbo_size_offset[32];
 };
 static uint32_t vk_format_get_plane_count(VkFormat format)
@@ -66,6 +69,7 @@ static uint32_t vk_format_get_plane_count(VkFormat format)
    }
 }
 #define RD_GFX_MAX_BUFFERS 20
+#define RD_MAX_SHARED_SIZE 16384
 #include "cache_under_test.h"
 
 static void setup(rd_pipeline &pipeline, rd_set_layout &set, VkDescriptorType type)
@@ -116,9 +120,14 @@ int main()
    bad = good; bad.resource_usage.descriptors = 2; assert(!valid(bad));
    bad = good; bad.resources[0].plane_count = 0; assert(!valid(bad));
    bad = good; bad.resources[0].texture_slot = 0; assert(!valid(bad));
-   bad = good;
-   reinterpret_cast<uint8_t *>(&bad)[offsetof(rd_pipeline, linear_subgroups)] = 2;
-   assert(!valid(bad));
+   for (size_t offset : {offsetof(rd_pipeline, linear_subgroups),
+                         offsetof(rd_pipeline, packed_1d_barrier),
+                         offsetof(rd_pipeline, linear_barriers),
+                         offsetof(rd_pipeline, batch_local_memory)}) {
+      bad = good;
+      reinterpret_cast<uint8_t *>(&bad)[offset] = 2;
+      assert(!valid(bad));
+   }
    set.bindings[0].stages = VK_SHADER_STAGE_VERTEX_BIT; assert(!valid(good));
    set.bindings[0].stages = VK_SHADER_STAGE_ALL;
 
@@ -156,6 +165,31 @@ int main()
    assert(valid(good));
    bad = good; bad.resources[1].sampler_slot = 0; assert(!valid(bad));
    set.bindings[0].immutable_offset = 1; assert(!valid(good));
+
+   /* Pre-fix lowering added the array index to already resolved slots.
+    * Such stale cache entries must not alias a different live pipeline. */
+   setup(good, set, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+   set.descriptor_count = set.bindings[0].count = 2;
+   good.resource_count = good.descriptor_count = 2;
+   good.used_descriptors = good.resource_usage.descriptors = 3;
+   good.resources[1] = {0, 0, 1, 1, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                        UINT32_MAX, 1, 1, UINT32_MAX, 1};
+   good.resource_usage.texture_count = good.resource_usage.sampler_count = 2;
+   good.resource_usage.textures = good.resource_usage.samplers = 3;
+   good.texture_descriptors[0] = good.sampler_descriptors[0] = 0;
+   good.texture_descriptors[1] = good.sampler_descriptors[1] = 1;
+   assert(valid(good));
+   bad = good;
+   bad.resource_usage.textures = 0b101;
+   bad.resource_usage.texture_count = 3;
+   assert(!valid(bad));
+   bad = good;
+   bad.resource_usage.samplers = 0b101;
+   bad.resource_usage.sampler_count = 3;
+   assert(!valid(bad));
+   bad = good;
+   bad.used_descriptors = bad.resource_usage.descriptors = 0b110;
+   assert(!valid(bad));
 
    setup(good, set, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
    assert(valid(good));
@@ -197,25 +231,112 @@ int main()
    assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_VERTEX_BIT));
    variant.image_mapping.tex_to_image[0] = 0;
    assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.image_mapping.tex_to_image[0] = UAV_SSBO;
+   variant.image_mapping.tex_base = 31;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.image_mapping.num_tex = 2;
+   variant.image_mapping.tex_to_image[1] = UAV_SSBO;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.image_mapping.num_tex = 1;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.image_mapping.tex_base = UINT32_MAX;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.image_mapping.tex_base = 0;
+   variant.image_mapping.num_tex = 33;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
    variant.image_mapping.num_tex = 0;
-   variant.inputs_count = 65; assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
-   variant.inputs_count = 1;
-   variant.inputs[0] = {0, 0, 0xf, 124};
+   variant.num_ssbos = 33;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.num_ssbos = 0;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.num_ssbos = 2;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.num_ssbos = good.buffer_count = 32;
+   good.resource_usage.image_count = 1;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   good.resource_usage.image_count = 0;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.num_ssbos = good.buffer_count = 1;
+   variant.info.max_reg = -2;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.info.max_reg = 63;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.info.max_reg = 0;
+   variant.info.max_half_reg = -2;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.info.max_half_reg = 63;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.info.max_reg = variant.info.max_half_reg = 62;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.info.max_reg = variant.info.max_half_reg = -1;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.info.max_reg = variant.info.max_half_reg = 0;
+   variant.info.size = 128;
+   variant.instrlen = 1;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.instrlen = 2;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.info.size = variant.instrlen = 0;
+   variant.shared_size = RD_MAX_SHARED_SIZE;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.shared_size++;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   variant.shared_size = 0;
+   for (unsigned i = 0; i < 44; i++)
+      variant.inputs[i] = {0, 0, 1, 0, false};
+   variant.inputs_count = 44;
    assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
-   variant.inputs[0].inloc = 125;
+   variant.inputs_count = 45;
    assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
-   variant.inputs[0] = {0, 0, 0x1, 255};
+   variant.inputs_count = 1;
+   variant.total_in = 128;
+   variant.inputs[0] = {0, 0, 0xf, 119, true};
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
+   variant.inputs[0].compmask = 0x11;
    assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
-   variant.inputs[0] = {0, 0, 0, 124};
+   variant.inputs[0].compmask = 0xf;
+   variant.inputs[0].inloc = 120;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
+   variant.inputs[0] = {0, 0, 0x1, 255, true};
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
+   variant.inputs[0] = {0, 0, 0, 119, true};
    assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
    variant.inputs_count = 0;
    assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
-   variant.outputs_count = 65; assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
+   for (unsigned i = 0; i < 31; i++)
+      variant.inputs[i] = {0, 0, 1, 0, true};
+   variant.total_in = 1;
+   variant.inputs_count = 31;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
+   variant.inputs_count = 30;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
+   variant.inputs_count = variant.total_in = 0;
+   variant.outputs_count = 34;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
+   variant.outputs_count = 35;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_FRAGMENT_BIT));
    variant.outputs_count = 0;
-   state.ubo_state.num_enabled = 9; assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   state.ubo_state.num_enabled = 32;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   state.ubo_state.num_enabled = 33;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
    state = {}; state.image_dims.count = 129;
    assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
-   state = {}; state.ssbo_size_mask = 1; state.ssbo_size_offset[0] = 128;
+   state = {}; state.image_dims.mask = 0x10000;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   state = {}; state.image_dims.mask = 1;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   good.resource_usage.image_count = 1;
+   state.image_dims.off[0] = 122;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   state.image_dims.off[0] = 123;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   good.resource_usage.image_count = 0;
+   state = {}; state.ssbo_size_mask = 2;
+   assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   state = {}; state.ssbo_size_mask = 1; state.ssbo_size_offset[0] = 127;
+   assert(variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
+   state.ssbo_size_offset[0] = 128;
    assert(!variant_resources_valid(&good, &variant, &state, VK_SHADER_STAGE_COMPUTE_BIT));
 
    good = {}; set = {};

@@ -100,6 +100,8 @@ int main(void)
       assert(!command.count && !command.snapshots && !command.vk);
       command.index_buffer = false;
       rd_CmdDrawMultiIndexedEXT(&command, 1, indices, 1, 0, sizeof(indices[0]), NULL);
+      assert(!command.vk && !command.count && !command.snapshots);
+      rd_CmdDrawMultiIndexedEXT(&command, 2, indices, 1, 0, sizeof(indices[0]), NULL);
       assert(command.vk == VK_ERROR_UNKNOWN && !command.count);
       reset(arena);
       command.fail_after = 1;

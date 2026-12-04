@@ -527,7 +527,8 @@ rd_emit_constants(struct fd_ringbuffer *ring, const struct rd_dispatch *dispatch
    }
    unsigned base = state->allocs.max_const_offset_vec4 * 4;
    if (v->imm_state.count && base < v->constlen * 4)
-      emit_const(ring, base, MIN2(align(v->imm_state.count, 4),
+      /* emit_const zero-pads; only read immediate dwords that exist. */
+      emit_const(ring, base, MIN2(v->imm_state.count,
                                 v->constlen * 4 - base), v->imm_state.values);
 }
 
@@ -708,8 +709,12 @@ rd_snapshot_buffer_fences(struct rd_device *device, struct fd_submit *submit,
       struct stat stat;
       uint64_t inode = fstat(fd, &stat) == 0 ? stat.st_ino : 0;
       close(fd);
-      if (result < 0)
+      if (result < 0 || info.fd < 0) {
+         /* Do not leak a partially exported sync file on an error path. */
+         if (info.fd >= 0)
+            close(info.fd);
          continue;
+      }
       fences[count++] = (struct rd_debug_buffer_fence) {info.fd, bo->handle};
       fprintf(stderr, "RADISH_SHARED_BO_DEBUG submit=%" PRIu64 " handle=%u inode=%" PRIu64 "\n",
               device->submit_count, bo->handle, inode);
@@ -966,14 +971,17 @@ rd_transfer_buffer_range(const struct rd_buffer *buffer, VkDeviceSize offset, Vk
       offset <= buffer->vk.size && size <= buffer->vk.size - offset;
 }
 
+/* Execution validates usage and backing even for zero-sized transfers. */
 static bool
 rd_transfer_valid(enum rd_command_type type, const struct rd_transfer *transfer)
 {
    if (type < RD_CMD_COPY || type > RD_CMD_UPDATE ||
+       !transfer->dst || !(transfer->dst->vk.usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT) ||
        !rd_transfer_buffer_range(transfer->dst, transfer->dst_offset, transfer->size))
       return false;
    if (type == RD_CMD_COPY)
-      return rd_transfer_buffer_range(transfer->src, transfer->src_offset, transfer->size);
+      return transfer->src && (transfer->src->vk.usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT) &&
+         rd_transfer_buffer_range(transfer->src, transfer->src_offset, transfer->size);
    if ((transfer->dst_offset | transfer->size) & 3)
       return false;
    return type != RD_CMD_UPDATE ||
@@ -1080,8 +1088,14 @@ rd_async_queue_submit_supported(struct rd_device *device, struct vk_queue_submit
             supported = false;
             continue;
          }
+         /* The render-level predicate already walks every draw. Evaluate it
+          * once, rather than making a multi-indirect render quadratic. */
+         bool native_indirect_checked = false;
          util_dynarray_foreach(&recorded->render->draws, struct rd_draw, draw) {
-            if (draw->indirect && !rd_render_native_indirect_supported(device, recorded->render)) {
+            if (!draw->indirect || native_indirect_checked)
+               continue;
+            native_indirect_checked = true;
+            if (!rd_render_native_indirect_supported(device, recorded->render)) {
                if (debug)
                   fprintf(stderr, "RADISH_ASYNC_SYNC_SKIP indirect-draw\n");
                return false;
@@ -1438,6 +1452,7 @@ rd_native_indirect_supported(struct rd_device *device, const struct rd_pipeline 
    if (v->need_driver_params) {
       const struct ir3_const_state *state = ir3_const_state(v);
       unsigned base = state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
+      /* Dwords, not bytes: A5xx's IR3 upload unit is four vec4s. */
       unsigned size = align(state->num_driver_params, 16);
       if (!size || size > sizeof(struct ir3_driver_params_cs) / 4 ||
           (base & 3) || base > v->constlen || size > (v->constlen - base) * 4)
@@ -1753,6 +1768,7 @@ rd_emit_indirect_driver_params(struct fd_ringbuffer *ring,
    OUT_WFI5(ring);
    unsigned base = state->allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4;
    OUT_PKT7(ring, CP_LOAD_STATE4, 3);
+   /* Match the 16-dword A5xx allocation checked by native eligibility. */
    OUT_RING(ring, CP_LOAD_STATE4_0_DST_OFF(base) |
       CP_LOAD_STATE4_0_STATE_SRC(SS4_INDIRECT) |
       CP_LOAD_STATE4_0_STATE_BLOCK(SB4_CS_SHADER) |
@@ -2353,6 +2369,11 @@ rd_execute_dispatch(struct rd_device *device, const struct rd_dispatch *dispatch
    }
    if (submit) {
       rd_flush(device, ring);
+      /* A short tail has not reached the full-batch stop-timestamp path. */
+      if (sample && sample->bo) {
+         rd_gpu_elapsed_emit(ring, sample->bo, 16);
+         OUT_WFI5(ring);
+      }
       VkResult result = rd_finish_dispatch_submit(device, submit, ring, profile, sample,
                                                     window, initial_ring_start, chunks, false,
                                                     tail_fence);
@@ -3155,6 +3176,7 @@ rd_queue_submit(struct vk_queue *queue, struct vk_queue_submit *submit)
          struct rd_submit_profile submit_profile = {0};
          struct rd_dispatch execution;
          const struct rd_dispatch *dispatch = &execution;
+         const struct rd_command *executed = recorded;
          if (recorded->type == RD_CMD_DISPATCH) {
             result = rd_resolve_dispatch(&recorded->dispatch, &execution);
             if (result != VK_SUCCESS)
@@ -3290,9 +3312,9 @@ rd_queue_submit(struct vk_queue *queue, struct vk_queue_submit *submit)
          }
          if (device->trace) {
             struct rd_trace_record info = {
-               .type = recorded->type,
+               .type = executed->type,
             };
-            if (recorded->type == RD_CMD_DISPATCH) {
+            if (executed->type == RD_CMD_DISPATCH) {
                const struct ir3_shader_variant *v = dispatch->pipeline->variant;
                info.seq = device->trace->dispatch_seq++;
                info.pipeline = dispatch->pipeline;
@@ -3305,7 +3327,7 @@ rd_queue_submit(struct vk_queue *queue, struct vk_queue_submit *submit)
                info.barrier = v->has_barrier;
                info.shared_size = v->shared_size;
             } else if (recorded->type >= RD_CMD_COPY && recorded->type <= RD_CMD_UPDATE) {
-               info.bytes = recorded->transfer.size;
+               info.bytes = executed->transfer.size;
             }
             rd_trace_command_end(device, &info);
          }
@@ -3313,7 +3335,7 @@ rd_queue_submit(struct vk_queue *queue, struct vk_queue_submit *submit)
             int64_t elapsed = os_time_get_nano() - start;
             uint32_t chunks = device->seqno - seqno;
             uint64_t submits = device->submit_count - submit_count;
-            if (recorded->type == RD_CMD_DISPATCH) {
+            if (executed->type == RD_CMD_DISPATCH) {
                const struct rd_dispatch *d = dispatch;
                const struct ir3_shader_variant *v = d->pipeline->variant;
                fprintf(stderr, "RADISH_PROFILE dispatch pipeline=%p grid=%u,%u,%u local=%u,%u,%u barrier=%u loops=%u instrlen=%u chunks=%" PRIu64 " submits=%" PRIu64 " ns=%" PRId64 " submit_ns=%" PRId64 " submit_max_ns=%" PRId64 " result=%d\n",
@@ -3322,19 +3344,19 @@ rd_queue_submit(struct vk_queue *queue, struct vk_queue_submit *submit)
                        (unsigned)v->has_barrier, v->loops, v->instrlen,
                        submit_profile.chunks, submits, elapsed, submit_profile.total_ns,
                        submit_profile.max_ns, result);
-            } else if (recorded->type == RD_CMD_IMAGE_COPY || recorded->type == RD_CMD_IMAGE_CLEAR) {
-               const struct rd_image_transfer *t = &recorded->image_transfer;
+            } else if (executed->type == RD_CMD_IMAGE_COPY || executed->type == RD_CMD_IMAGE_CLEAR) {
+               const struct rd_image_transfer *t = &executed->image_transfer;
                fprintf(stderr, "RADISH_PROFILE image_transfer type=%u bytes=%" PRIu64 " ns=%" PRId64 " result=%d\n",
-                       (unsigned)recorded->type, (uint64_t)t->row_bytes * t->rows * t->slices,
+                       (unsigned)executed->type, (uint64_t)t->row_bytes * t->rows * t->slices,
                        elapsed, result);
-            } else if (recorded->type >= RD_CMD_COPY && recorded->type <= RD_CMD_UPDATE) {
+            } else if (executed->type >= RD_CMD_COPY && executed->type <= RD_CMD_UPDATE) {
                fprintf(stderr, "RADISH_PROFILE transfer type=%u bytes=%" PRIu64 " chunks=%u submits=%" PRIu64 " ns=%" PRId64 " submit_ns=%" PRId64 " submit_max_ns=%" PRId64 " result=%d\n",
-                       (unsigned)recorded->type, (uint64_t)recorded->transfer.size,
+                       (unsigned)executed->type, (uint64_t)executed->transfer.size,
                        chunks, submits, elapsed, submit_profile.total_ns,
                        submit_profile.max_ns, result);
             } else {
                fprintf(stderr, "RADISH_PROFILE synchronization type=%u submits=%" PRIu64 " ns=%" PRId64 " result=%d\n",
-                       (unsigned)recorded->type, submits, elapsed, result);
+                       (unsigned)executed->type, submits, elapsed, result);
             }
          }
          if (result != VK_SUCCESS) {

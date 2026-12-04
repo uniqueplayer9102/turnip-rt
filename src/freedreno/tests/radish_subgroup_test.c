@@ -66,6 +66,9 @@ int main(void)
    assert(!rd_subgroup_workgroup_valid(0, overflow, 256));
    assert(!rd_subgroup_workgroup_valid(full, too_large, 256));
    assert(!rd_subgroup_workgroup_valid(0, zero_y, 256));
+   const uint32_t depth64[3] = {1, 1, 64}, depth65[3] = {1, 1, 65};
+   assert(rd_subgroup_workgroup_valid(0, depth64, 256));
+   assert(!rd_subgroup_workgroup_valid(0, depth65, 256));
    puts("radish subgroup stage/workgroup tests passed");
    return 0;
 }

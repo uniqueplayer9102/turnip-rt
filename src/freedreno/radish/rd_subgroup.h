@@ -8,6 +8,7 @@
 
 /* API size, not the hardware thread size selected by RADISH_WAVESIZE. */
 #define RD_SUBGROUP_SIZE 16
+#define RD_MAX_WORKGROUP_DEPTH 64
 
 static inline bool
 rd_subgroup_stage_valid(const VkPipelineShaderStageCreateInfo *stage,
@@ -47,7 +48,8 @@ rd_subgroup_workgroup_valid(VkPipelineShaderStageCreateFlags flags,
     * to max_invocations (VUID 02756). */
    uint64_t count = 1;
    for (unsigned i = 0; i < 3; i++) {
-      if (!size[i] || size[i] > max_invocations)
+      if (!size[i] || size[i] > max_invocations ||
+          (i == 2 && size[i] > RD_MAX_WORKGROUP_DEPTH))
          return false;
       count *= size[i];
       if (count > max_invocations)

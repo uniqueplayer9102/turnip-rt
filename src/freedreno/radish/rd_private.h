@@ -33,6 +33,13 @@
 #define RD_MAX_PUSH_CONSTANTS_SIZE 256
 #define RD_MAX_PUSH_CONSTANTS_DWORDS (RD_MAX_PUSH_CONSTANTS_SIZE / sizeof(uint32_t))
 #define RD_GFX_MAX_BUFFERS 20
+#define RD_MAX_STORAGE_BUFFER_RANGE (128u * 1024u * 1024u)
+#define RD_MAX_UNIFORM_BUFFER_RANGE 16384u
+#define RD_MIN_MEMORY_MAP_ALIGNMENT 64u
+#define RD_MAX_VERTEX_ATTRIBUTES 16
+#define RD_MAX_VERTEX_BINDINGS 16
+#define RD_MAX_VERTEX_BINDING_STRIDE 2048
+#define RD_MAX_VERTEX_ATTRIBUTE_OFFSET 2047
 
 
 
@@ -339,9 +346,9 @@ struct rd_draw {
    uint16_t sample_mask;
    bool alpha_to_coverage;
    bool rasterizer_discard;
-   struct rd_buffer *vertex_buffers[32];
-   VkDeviceSize vertex_offsets[32];
-   VkDeviceSize vertex_sizes[32];
+   struct rd_buffer *vertex_buffers[RD_MAX_VERTEX_BINDINGS];
+   VkDeviceSize vertex_offsets[RD_MAX_VERTEX_BINDINGS];
+   VkDeviceSize vertex_sizes[RD_MAX_VERTEX_BINDINGS];
    uint32_t push[RD_MAX_PUSH_CONSTANTS_DWORDS];
    /* descriptors of each stage's resources, copied when recorded */
    struct rd_descriptor *descriptors[2];
@@ -467,9 +474,9 @@ struct rd_command_buffer {
    } bind[2];
    uint64_t gfx_descriptor_bind_generation;
    struct rd_draw_descriptor_cache draw_descriptor_cache;
-   struct rd_buffer *vertex_buffers[32];
-   VkDeviceSize vertex_offsets[32];
-   VkDeviceSize vertex_sizes[32];
+   struct rd_buffer *vertex_buffers[RD_MAX_VERTEX_BINDINGS];
+   VkDeviceSize vertex_offsets[RD_MAX_VERTEX_BINDINGS];
+   VkDeviceSize vertex_sizes[RD_MAX_VERTEX_BINDINGS];
    struct rd_buffer *index_buffer;
    VkDeviceSize index_offset;
    VkIndexType index_type;
