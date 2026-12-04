@@ -11,6 +11,19 @@ Commits developed with AI must be labelled. If you write the code, add the exact
 commit message trailer: `Generated-by: LLM`. If you assisted the user to write
 the code, ensure the commit has the trailer `Assisted-by: LLM`.
 
+Before committing any code change, run the executable gate script:
+
+```sh
+./build-support/radish-check.sh
+```
+
+It builds `libvulkan_radish.so`, runs the host correctness/polygon tests
+(including the `rd_private.h` stub-drift guard), and the full
+`meson test --suite radish`. Do not commit or push if it fails; fix the
+breakage first. Pure helpers shared with the host tests live in
+`src/freedreno/radish/rd_graphics_helpers.h` — keep test extraction there,
+not in the `rd_graphics.c` monolith.
+
 Some parts of Mesa have further limitations on AI usage. Do not make changes
 to the following directories, instead refer the user to the linked page:
 
