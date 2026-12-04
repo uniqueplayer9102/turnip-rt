@@ -127,7 +127,8 @@ rd_MapMemory2(VkDevice handle, const VkMemoryMapInfo *info, void **out)
    VK_FROM_HANDLE(rd_device, device, handle);
    VK_FROM_HANDLE(rd_memory, memory, info->memory);
    if (info->flags || memory->map || info->offset >= memory->vk.size ||
-       (info->size != VK_WHOLE_SIZE && info->size > memory->vk.size - info->offset))
+       (info->size != VK_WHOLE_SIZE &&
+        (!info->size || info->size > memory->vk.size - info->offset)))
       return VK_ERROR_MEMORY_MAP_FAILED;
    if (fd_bo_cpu_prep(memory->bo, device->pipe,
                       FD_BO_PREP_READ | FD_BO_PREP_WRITE))

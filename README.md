@@ -404,8 +404,12 @@ unsupported hardware state:
   their barriers still apply to the next recorded draw. Inherited-render waits,
   signals from other command buffers, and waits following an in-render event
   state change remain rejected: hoisting could otherwise precede the signal.
-  In-render timestamps remain rejected because their recorded position cannot
-  be preserved in the aggregated batch.
+  In-render timestamps are supported on the synchronous path:
+  `rd_execute_render` splits the aggregated render at each timestamp,
+  restoring/storing attachments between parts so the recorded position is
+  preserved. Timestamp renders are excluded from async deferred execution
+  (`can_defer` / async-sync window), so they drain for CPU ordering instead
+  of being hoisted.
 - Vertex storage-image reads support ordinary, non-array 2D images via the
   texture path. Writes/atomics, size queries, coherent or volatile reads, other
   dimensions, and unsupported shader stages remain rejected; vertex IBO state and the

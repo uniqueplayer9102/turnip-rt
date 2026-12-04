@@ -14,6 +14,16 @@ The repository root is `/home/uni/turnip-rt`. An existing host build directory
 is `/home/uni/turnip-rt-build-radish.000ecfma`; reuse it unless you need a clean
 configuration.
 
+## 0. Agent-proofing gate (run before every commit)
+
+```sh
+./build-support/radish-check.sh
+```
+
+Builds `libvulkan_radish.so`, then runs the correctness unit test (which
+also verifies the test stubs still match `rd_private.h`), the polygon-mode
+test, and the full `meson test --suite radish`. Do not commit if it fails.
+
 ## 1. Host build (WSL)
 
 Prerequisites: `meson`, `ninja`, `cc`/`c++`, `bison`, `flex`, Python 3, and the

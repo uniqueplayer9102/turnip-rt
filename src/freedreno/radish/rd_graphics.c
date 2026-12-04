@@ -12,6 +12,7 @@
  * emitted into a command ring.
  */
 #include "rd_private.h"
+#include "rd_graphics_helpers.h"
 #include "vk_nir_convert_ycbcr.h"
 #include <unistd.h>
 #include "rd_format.h"
@@ -736,36 +737,6 @@ static bool
 rd_render_view_fits(const struct vk_image_view *view, VkRect2D area, uint32_t layers)
 {
    return layers <= view->layer_count && rd_area_fits(area, view->extent.width, view->extent.height);
-}
-
-static bool
-rd_attachment_ops_supported(VkAttachmentLoadOp load, VkAttachmentStoreOp store,
-                            bool depth_stencil)
-{
-   if (load != VK_ATTACHMENT_LOAD_OP_LOAD && load != VK_ATTACHMENT_LOAD_OP_CLEAR &&
-       load != VK_ATTACHMENT_LOAD_OP_DONT_CARE && load != VK_ATTACHMENT_LOAD_OP_NONE_KHR)
-      return false;
-   if (store != VK_ATTACHMENT_STORE_OP_STORE && store != VK_ATTACHMENT_STORE_OP_DONT_CARE &&
-       store != VK_ATTACHMENT_STORE_OP_NONE_KHR)
-      return false;
-   /* The tiled depth/stencil path can copy an otherwise unaccessed aspect. */
-   return !depth_stencil || (load != VK_ATTACHMENT_LOAD_OP_NONE_KHR &&
-                             store != VK_ATTACHMENT_STORE_OP_NONE_KHR);
-}
-
-static bool
-rd_render_color_none(const struct rd_render *render)
-{
-   if (render->sysmem_none)
-      return true;
-   for (unsigned i = 0; i < render->color_count; i++) {
-      const struct rd_render_attachment *a = &render->color[i];
-      if (a->view && (a->load_none || a->store_none ||
-                      a->load == VK_ATTACHMENT_LOAD_OP_NONE_KHR ||
-                      a->store == VK_ATTACHMENT_STORE_OP_NONE_KHR))
-         return true;
-   }
-   return false;
 }
 
 /* Common lowering synthesizes LOAD/STORE for intermediate subpasses, including
@@ -2476,21 +2447,6 @@ rd_primtype(VkPrimitiveTopology topology)
    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY: return DI_PT_TRISTRIP_ADJ;
    default: return DI_PT_TRILIST;
    }
-}
-
-static uint32_t
-rd_polygon_raster_cntl(VkPolygonMode mode)
-{
-   enum adreno_pa_su_sc_draw type;
-   switch (mode) {
-   case VK_POLYGON_MODE_FILL: return 0;
-   case VK_POLYGON_MODE_LINE: type = PC_DRAW_LINES; break;
-   case VK_POLYGON_MODE_POINT: type = PC_DRAW_POINTS; break;
-   default: UNREACHABLE("Invalid polygon mode");
-   }
-   return A5XX_PC_RASTER_CNTL_POLYMODE_ENABLE |
-          A5XX_PC_RASTER_CNTL_POLYMODE_FRONT_PTYPE(type) |
-          A5XX_PC_RASTER_CNTL_POLYMODE_BACK_PTYPE(type);
 }
 
 struct rd_gfx_program_cache {
@@ -4204,21 +4160,6 @@ struct rd_gmem_draw_seg {
    int64_t minx, miny, maxx, maxy;
    bool cullable;
 };
-
-static bool
-rd_gmem_draw_needs_idle(const struct rd_draw *previous, const struct rd_draw *draw)
-{
-   return previous->pipeline != draw->pipeline ||
-      memcmp(&previous->ds, &draw->ds, sizeof(draw->ds)) ||
-      memcmp(&previous->cb, &draw->cb, sizeof(draw->cb)) ||
-      previous->cull != draw->cull || previous->front != draw->front ||
-      previous->polygon_mode != draw->polygon_mode ||
-      previous->bias_enable != draw->bias_enable ||
-      previous->bias_constant != draw->bias_constant ||
-      previous->bias_clamp != draw->bias_clamp || previous->bias_slope != draw->bias_slope ||
-      previous->line_width != draw->line_width || previous->sample_mask != draw->sample_mask ||
-      previous->alpha_to_coverage != draw->alpha_to_coverage;
-}
 
 static void
 rd_gmem_draw_bounds(const struct rd_render *render, const struct rd_draw *draw,

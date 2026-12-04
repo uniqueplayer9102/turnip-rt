@@ -15,7 +15,7 @@ def main():
     args = parser.parse_args()
     tests = Path(__file__).resolve().parent
     root = tests.parents[2]
-    source = (tests.parent / 'radish/rd_graphics.c').read_text()
+    source = (tests.parent / 'radish/rd_graphics_helpers.h').read_text()
     commands = json.loads((args.build / 'compile_commands.json').read_text())
     command = next(row for row in commands if row['file'].endswith('/rd_graphics.c'))
     definitions = [arg for arg in shlex.split(command['command']) if arg.startswith('-D')]

@@ -74,6 +74,11 @@ int main(void)
    assert(rd_MapMemory2(d, &map, &out) == VK_SUCCESS);
    assert(memory.map_end == sizeof(storage));
    assert(rd_UnmapMemory2(d, &unmap) == VK_SUCCESS);
+   map.offset = 64;
+   map.size = 0;
+   assert(rd_MapMemory2(d, &map, &out) == VK_ERROR_MEMORY_MAP_FAILED);
+   assert(!memory.map);
+   map.size = VK_WHOLE_SIZE;
    map.offset = sizeof(storage);
    assert(rd_MapMemory2(d, &map, &out) == VK_ERROR_MEMORY_MAP_FAILED);
    map.offset = 64;

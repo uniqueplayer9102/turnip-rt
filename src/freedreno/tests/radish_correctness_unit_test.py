@@ -6,6 +6,30 @@ import subprocess
 import tempfile
 
 
+def struct_fields(source, name):
+    """Field names of `struct NAME { ... };` (last identifier per declarator)."""
+    start = source.index(f"struct {name} {{")
+    end = source.index("\n};", start)
+    body = source[start:end]
+    # drop the opening line itself
+    body = body[body.index("{") + 1:]
+    body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    fields = []
+    for decl in body.split(";"):
+        decl = decl.strip()
+        if not decl:
+            continue
+        for part in decl.split(","):
+            part = part.strip()
+            if not part or part.startswith(("static_assert", "_Static_assert")):
+                continue
+            part = re.sub(r"\[[^\]]*\]", "", part)
+            ident = part.split()[-1].lstrip("*").strip()
+            if ident:
+                fields.append(ident)
+    return fields
+
+
 def extract(source, name, cpp=False):
     prefix = r'^static bool ' if cpp else (
         r'^(?:VKAPI_ATTR void VKAPI_CALL|(?:static (?:inline )?)?'
@@ -28,6 +52,7 @@ def main():
     tests = Path(__file__).resolve().parent
     driver = args.driver_source or tests.parent / 'radish'
     graphics = (driver / 'rd_graphics.c').read_text()
+    helpers = (driver / 'rd_graphics_helpers.h').read_text()
     trace = (driver / 'rd_trace.c').read_text()
     resources = (driver / 'rd_resources.c').read_text()
     pipeline = (driver / 'rd_pipeline.c').read_text()
@@ -211,8 +236,23 @@ def main():
                 'rd_offsets', 'rd_CmdBlitImage2', 'rd_CmdResolveImage2')))
         (directory / 'render_timestamps_under_test.h').write_text(
             extract(query, 'rd_CmdWriteTimestamp2') + extract(graphics, 'rd_execute_render'))
+        # Agent-proofing: the hand-written stubs in radish_attachment_none_test.c
+        # must stay in sync with rd_private.h. Fail here, at test-generation
+        # time, if a field the extracted functions access is renamed/removed
+        # in the real structs (or a stub field stops existing upstream).
+        _attachment_real = struct_fields(private, 'rd_render_attachment')
+        _attachment_stub = struct_fields(
+            (tests / 'radish_attachment_none_test.c').read_text(), 'rd_render_attachment')
+        assert set(_attachment_stub) <= set(_attachment_real), (
+            _attachment_stub, _attachment_real)
+        assert {'view', 'load', 'store', 'load_none', 'store_none'} <= set(_attachment_stub)
+        _render_real = struct_fields(private, 'rd_render')
+        _render_stub = struct_fields(
+            (tests / 'radish_attachment_none_test.c').read_text(), 'rd_render')
+        assert set(_render_stub) <= set(_render_real), (_render_stub, _render_real)
+        assert {'color_count', 'color', 'sysmem_none'} <= set(_render_stub)
         (directory / 'attachment_none_under_test.h').write_text(
-            extract(graphics, 'rd_attachment_ops_supported') + extract(graphics, 'rd_render_color_none'))
+            extract(helpers, 'rd_attachment_ops_supported') + extract(helpers, 'rd_render_color_none'))
         assert 'if (rd_render_color_none(render))' in extract(graphics, 'rd_execute_render_gmem_supported')
         assert '.EXT_load_store_op_none = true' not in instance
         assert '.KHR_load_store_op_none = true' not in instance
