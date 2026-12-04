@@ -6,7 +6,6 @@
 #include <string.h>
 #include <vulkan/vulkan.h>
 #include "fd5_hw.h"
-#define unreachable(message) abort()
 
 struct rd_draw {
    void *pipeline;

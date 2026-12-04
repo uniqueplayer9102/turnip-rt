@@ -2486,7 +2486,7 @@ rd_polygon_raster_cntl(VkPolygonMode mode)
    case VK_POLYGON_MODE_FILL: return 0;
    case VK_POLYGON_MODE_LINE: type = PC_DRAW_LINES; break;
    case VK_POLYGON_MODE_POINT: type = PC_DRAW_POINTS; break;
-   default: unreachable("Invalid polygon mode");
+   default: UNREACHABLE("Invalid polygon mode");
    }
    return A5XX_PC_RASTER_CNTL_POLYMODE_ENABLE |
           A5XX_PC_RASTER_CNTL_POLYMODE_FRONT_PTYPE(type) |
