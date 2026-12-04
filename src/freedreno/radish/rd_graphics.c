@@ -4036,11 +4036,19 @@ rd_execute_render_gmem_supported(struct rd_device *device,
    if (!list_is_empty(&device->active_queries))
       return false;
    util_dynarray_foreach(&render->draws, struct rd_draw, d) {
-      if (d->indirect || d->barrier || d->occlusion_pool ||
+      if (d->barrier || d->occlusion_pool ||
           (rd_draw_uses_input_attachment(d) && !conversion))
          return false;
       if (d->indexed && (!d->index_buffer || !d->index_buffer->memory ||
                          !d->index_buffer->memory->bo))
+         return false;
+      /* Indirect draws are CPU-resolved in rd_execute_render_gmem, the same
+       * as the sysmem path. Reject invalid argument buffers here so they
+       * still fall back to sysmem and fail there, not mid-tile. */
+      if (d->indirect && (!d->indirect->memory || !d->indirect->memory->bo ||
+                          d->indirect->vk.size < (d->indirect->offset +
+                              (d->indexed ? sizeof(VkDrawIndexedIndirectCommand) :
+                                          sizeof(VkDrawIndirectCommand)))))
          return false;
       const struct rd_image *image =
          container_of(render->color[0].view->vk.image, struct rd_image, vk);

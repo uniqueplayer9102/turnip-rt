@@ -276,9 +276,10 @@ process started without `RADISH_GMEM=0`. The path can be overridden with
 `RADISH_GMEM_DISABLE_FILE`.
 
 A pass takes the GMEM path only when it has a single color attachment at one
-sample, no depth/stencil, no queries, no indirect draws, no barriers, no input
+sample, no depth/stencil, no queries, no barriers, no input
 attachments, a single layer, no multiview, and at least `RADISH_GMEM_MIN_DRAWS`
-draws. Everything else keeps using bypass. Within a GMEM render, program and
+draws. Indirect draws are CPU-resolved on the GMEM path, like sysmem;
+everything else keeps using bypass. Within a GMEM render, program and
 linkage state is cached across consecutive draws with the same pipeline; any
 draw that emits program state is pinned so tile culling cannot skip it.
 

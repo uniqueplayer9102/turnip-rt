@@ -487,6 +487,12 @@ def main():
             extract(helpers, 'rd_render_color_none') +
             extract(graphics, 'rd_render_pass_none'))
         assert 'if (rd_render_color_none(render))' in extract(graphics, 'rd_execute_render_gmem_supported')
+        (directory / 'gmem_indirect_under_test.h').write_text(
+            extract(helpers, 'rd_render_color_none') +
+            extract(graphics, 'rd_draw_uses_input_attachment') +
+            extract(graphics, 'rd_execute_render_gmem_supported'))
+        gmem_test = (tests / 'radish_gmem_indirect_test.c').read_text()
+        assert 'indirect draws are CPU-resolved' in gmem_test
         assert '.EXT_load_store_op_none = true' not in instance
         assert '.KHR_load_store_op_none = true' not in instance
         (directory / 'sync_waits_under_test.h').write_text(
@@ -626,6 +632,7 @@ def main():
                                              (args.cc, 'radish_stencil_copy_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_indirect_record_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_transfer_record_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_gmem_indirect_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_audit_workgroup_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_audit_compute_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_local_read_eligibility_test.c', '-std=gnu11'),
