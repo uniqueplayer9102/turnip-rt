@@ -4045,11 +4045,14 @@ rd_execute_render_gmem_supported(struct rd_device *device,
       /* Indirect draws are CPU-resolved in rd_execute_render_gmem, the same
        * as the sysmem path. Reject invalid argument buffers here so they
        * still fall back to sysmem and fail there, not mid-tile. */
-      if (d->indirect && (!d->indirect->memory || !d->indirect->memory->bo ||
-                          d->indirect->vk.size < (d->indirect->offset +
-                              (d->indexed ? sizeof(VkDrawIndexedIndirectCommand) :
-                                          sizeof(VkDrawIndirectCommand)))))
-         return false;
+      if (d->indirect) {
+         VkDeviceSize command_size = d->indexed ? sizeof(VkDrawIndexedIndirectCommand) :
+                                                  sizeof(VkDrawIndirectCommand);
+         if (!d->indirect->memory || !d->indirect->memory->bo ||
+             d->indirect_offset > d->indirect->vk.size ||
+             command_size > d->indirect->vk.size - d->indirect_offset)
+            return false;
+      }
       const struct rd_image *image =
          container_of(render->color[0].view->vk.image, struct rd_image, vk);
       if (!image->memory || image->vk.samples != VK_SAMPLE_COUNT_1_BIT)

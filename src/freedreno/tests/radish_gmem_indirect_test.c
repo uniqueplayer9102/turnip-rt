@@ -56,6 +56,7 @@ struct rd_pipeline {
 struct rd_draw {
    bool indexed, barrier;
    struct rd_buffer *index_buffer, *indirect;
+   VkDeviceSize indirect_offset;
    void *occlusion_pool;
    struct rd_pipeline *pipeline;
 };
@@ -146,6 +147,20 @@ int main(void)
    struct rd_draw *ind = add_draw();
    ind->indirect = &indirect;
    assert(rd_execute_render_gmem_supported(&device, &render));
+
+   /* The buffer's memory-binding offset does not reduce its logical size. */
+   reset();
+   struct rd_buffer suballocated = { .vk.size = 20, .memory = &memory, .offset = 64 };
+   ind = add_draw();
+   ind->indirect = &suballocated;
+   assert(rd_execute_render_gmem_supported(&device, &render));
+
+   /* A command offset is relative to the buffer and must be in range. */
+   reset();
+   ind = add_draw();
+   ind->indirect = &indirect;
+   ind->indirect_offset = 52;
+   assert(!rd_execute_render_gmem_supported(&device, &render));
 
    /* Mixed direct and indirect draws still take GMEM. */
    reset();
