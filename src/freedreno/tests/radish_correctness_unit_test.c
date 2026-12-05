@@ -207,7 +207,7 @@ static void test_sampler_info(void)
    assert(rd_sampler_pnext_supported(&info, true));
 }
 
-struct rd_image_level { VkDeviceSize array_pitch; };
+struct rd_image_level { VkDeviceSize array_pitch, depth_pitch; };
 struct vk_image {
    uint32_t array_layers, mip_levels;
    VkImageUsageFlags2KHR usage, stencil_usage;
@@ -1400,6 +1400,10 @@ static void test_transfer_bounds(void)
    };
    assert(rd_image_transfer_bounds(0, 0, 0, &transfer, 16, 4, 3));
    assert(!rd_image_transfer_bounds(0, 0, 0, &transfer, 15, 4, 3));
+   transfer.row_bytes = UINT64_MAX;
+   assert(!rd_image_transfer_bounds(0, 0, 0, &transfer, UINT64_MAX, 4, 3));
+   transfer.row_bytes = 1;
+   assert(!rd_image_transfer_bounds(0, 0, 0, &transfer, 4, 0, 0));
 }
 
 static void test_image_clear_cpu(void)
@@ -2185,6 +2189,9 @@ static void test_query_range(void)
    assert(rd_query_layout(&pool, 0, UINT64_MAX, 0, &bytes) && !bytes);
    assert(rd_query_layout(&pool, 1, 0, 0, &bytes) && bytes == 4);
    assert(rd_query_layout(&pool, 3, 16, VK_QUERY_RESULT_64_BIT, &bytes) && bytes == 40);
+   assert(rd_query_layout(&pool, 3, 16,
+                          VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT,
+                          &bytes) && bytes == 40);
    pool.value_count = 3;
    assert(rd_query_layout(&pool, 2, 32,
                           VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT,
@@ -2311,6 +2318,24 @@ static void test_image_pitch(void)
    image.levels[0].array_pitch = 4096;
    assert(rd_image_sampled_pitch_supported(&image));
    image.levels[0].array_pitch = 4097;
+   assert(!rd_image_sampled_pitch_supported(&image));
+
+   image = (struct rd_image) {0};
+   image.vk.image_type = VK_IMAGE_TYPE_3D;
+   image.vk.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+   image.vk.array_layers = 1;
+   image.vk.extent.depth = 2;
+   image.levels[0].array_pitch = 4096;
+   image.levels[0].depth_pitch = 128ull << 20;
+   assert(!rd_image_sampled_pitch_supported(&image));
+   image.levels[0].depth_pitch = 4096;
+   image.levels[0].array_pitch = 128ull << 20;
+   assert(rd_image_sampled_pitch_supported(&image));
+   image.vk.extent.depth = 1;
+   image.levels[0].depth_pitch = 128ull << 20;
+   assert(rd_image_sampled_pitch_supported(&image));
+   image.vk.extent.depth = 2;
+   image.levels[0].depth_pitch = 4097;
    assert(!rd_image_sampled_pitch_supported(&image));
 }
 

@@ -823,9 +823,16 @@ rd_gtk_rgb_import(const VkImageCreateInfo *info,
 static bool
 rd_image_sampled_pitch_supported(const struct rd_image *image)
 {
-   return image->vk.array_layers <= 1 ||
-          !(image->vk.usage & VK_IMAGE_USAGE_SAMPLED_BIT) ||
-          rd_texture_array_pitch_fits(image->levels[0].array_pitch);
+   if (!(image->vk.usage & VK_IMAGE_USAGE_SAMPLED_BIT))
+      return true;
+   bool depth = image->vk.image_type == VK_IMAGE_TYPE_3D;
+   /* fdl aligns 3D depth pitches to 4 KiB and never grows them after
+    * level 0, so this is the worst-case pitch across all mip levels. */
+   VkDeviceSize pitch = depth ? image->levels[0].depth_pitch : image->levels[0].array_pitch;
+   if (rd_texture_array_pitch_fits(pitch))
+      return true;
+   /* Only a single addressable layer/slice makes pitch irrelevant. */
+   return depth ? image->vk.extent.depth <= 1 : image->vk.array_layers <= 1;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -1815,8 +1822,12 @@ rd_image_transfer_bounds(VkDeviceSize offset, VkDeviceSize row, VkDeviceSize sli
    if (!transfer->rows || !transfer->slices || !transfer->row_bytes || offset > size)
       return false;
    uint64_t remaining = size - offset;
-   uint64_t span = transfer->lane_step ?
-      (transfer->row_bytes - 1) * step + lane + 1 : transfer->row_bytes;
+   uint64_t span = transfer->row_bytes;
+   if (transfer->lane_step) {
+      if (!step || (transfer->row_bytes - 1) > (UINT64_MAX - lane - 1) / step)
+         return false;
+      span = (transfer->row_bytes - 1) * step + lane + 1;
+   }
    if (span > remaining ||
        (transfer->rows > 1 && row > (remaining - span) / (transfer->rows - 1)))
       return false;

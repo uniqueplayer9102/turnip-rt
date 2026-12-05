@@ -334,7 +334,7 @@ rd_CmdCopyQueryPoolResults(VkCommandBuffer handle, VkQueryPool pool_handle,
    VK_FROM_HANDLE(rd_buffer, buffer, buffer_handle);
    size_t bytes;
    const size_t alignment = flags & VK_QUERY_RESULT_64_BIT ? 8 : 4;
-   if ((flags & VK_QUERY_RESULT_WAIT_BIT) || !pool || !buffer || !buffer->memory ||
+   if (!pool || !buffer || !buffer->memory ||
        !(buffer->vk.usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT) ||
        offset % alignment || !rd_query_layout(pool, count, stride, flags, &bytes) ||
        offset > buffer->vk.size || bytes > buffer->vk.size - offset) {
@@ -378,8 +378,7 @@ rd_execute_query(struct rd_device *device, enum rd_command_type type,
    if (type == RD_CMD_QUERY_COPY) {
       struct rd_buffer *dst = command->dst;
       size_t bytes;
-      if ((command->flags & VK_QUERY_RESULT_WAIT_BIT) ||
-          !rd_query_layout(pool, command->count, command->stride, command->flags, &bytes) ||
+      if (!rd_query_layout(pool, command->count, command->stride, command->flags, &bytes) ||
           !dst || !dst->memory || command->offset > dst->vk.size ||
           bytes > dst->vk.size - command->offset)
          return VK_ERROR_UNKNOWN;

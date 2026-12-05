@@ -242,8 +242,13 @@ def main():
     assert queue.index('if (!can_defer) {', queue.index('for (uint32_t i = 0; i < submit->command_buffer_count')) < queue.index('result = rd_execute_event(')
     assert 'rd_query_range(pool, query, rd_query_view_count(command))' in \
         query[query.index('rd_CmdEndQuery('):][:400]
-    assert 'flags & VK_QUERY_RESULT_WAIT_BIT' in extract(query, 'rd_CmdCopyQueryPoolResults')
-    assert 'command->flags & VK_QUERY_RESULT_WAIT_BIT' in extract(query, 'rd_execute_query')
+    query_copy = extract(query, 'rd_CmdCopyQueryPoolResults')
+    query_execute = extract(query, 'rd_execute_query')
+    assert '(flags & VK_QUERY_RESULT_WAIT_BIT)' not in query_copy
+    assert '(command->flags & VK_QUERY_RESULT_WAIT_BIT)' not in query_execute
+    assert 'recorded->flags = flags;' in query_copy
+    assert 'command->stride, command->flags' in query_execute
+    assert 'if (flags & VK_QUERY_RESULT_WAIT_BIT)' in extract(query, 'rd_query_results')
     multi_indexed = extract(graphics, 'rd_CmdDrawMultiIndexedEXT')
     assert multi_indexed.index('if (!info->indexCount)') < \
         multi_indexed.index('if (!command->index_buffer)') < \
