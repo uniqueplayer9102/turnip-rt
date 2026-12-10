@@ -97,6 +97,13 @@ def main():
     assert 'rd_transfer_range(command, dst, offset, size) || !size' in extract(transfer, 'rd_CmdFillBuffer')
     vk_runtime = driver.parent.parent / 'vulkan' / 'runtime'
     sync_header = (vk_runtime / 'vk_sync.h').read_text()
+    sync_mock = (tests / 'radish_sync_type_test.c').read_text()
+    for feature in ('BINARY', 'TIMELINE', 'GPU_WAIT', 'CPU_WAIT', 'CPU_RESET',
+                    'CPU_SIGNAL', 'WAIT_PENDING'):
+        pattern = r'VK_SYNC_FEATURE_' + feature + r'\s*=\s*\(?1\s*<<\s*(\d+)\)?'
+        real_bit = re.search(pattern, sync_header)
+        mock_bit = re.search(pattern, sync_mock)
+        assert real_bit and mock_bit and real_bit.group(1) == mock_bit.group(1), feature
     direct = extract(graphics, 'rd_execute_render_direct')
     assert re.search(r'result\s*=\s*queries\s*\?\s*rd_finish_submit\(', direct)
     assert direct.index('result = queries ?') < direct.index('if (result == VK_SUCCESS && queries)')
@@ -119,6 +126,9 @@ def main():
     assert 'rd_device_extensions_for_wsi(&extensions, rd_graphics_enabled(), timeline);' in instance
     assert '.EXT_private_data = true' in instance
     assert '.privateData = true' in instance
+    physical_init = extract(instance, 'rd_try_create_physical')
+    assert physical_init.index('rd_sync_type_usable(&physical->sync_type)') < physical_init.index('vk_physical_device_init(')
+    assert 'return VK_ERROR_INCOMPATIBLE_DRIVER;' in physical_init
     assert 'extensions.KHR_timeline_semaphore = timeline;' in instance
     for extension in ('EXT_present_mode_fifo_latest_ready', 'KHR_present_mode_fifo_latest_ready',
                       'EXT_present_timing', 'KHR_present_id2', 'KHR_present_wait2'):

@@ -50,8 +50,10 @@ needs a separate backend, not a kernel-version check or a KGSL device symlink.
 Some Vince 4.19 trees include both DRM MSM and KGSL source directories (for
 example [imren0x/msm-4.19 at 62b3324](https://github.com/imren0x/msm-4.19/tree/62b3324dfa9536cff7519b50d70d7c3aa9e2d16c/drivers/gpu));
 source presence does not establish which driver is configured or bound on a
-specific device. No compatibility with that fork is asserted. If reporting an
-issue, include the inventory output, exact kernel source revision/configuration,
+specific device. Radish rejects a physical device when its probed sync type
+cannot provide the binary fence/semaphore operations required by the runtime;
+it does not emulate missing syncobj support. No compatibility with that fork is
+asserted. If reporting an issue, include the inventory output, exact kernel source revision/configuration,
 ICD build, and the device-side probe results. Review output before sharing it.
 
 ## 1. Host build (Linux)
@@ -131,7 +133,7 @@ Use `python3 src/freedreno/tests/radish_correctness_unit_test.py --source-only`
 for the complete source assertion and mock-generation pass. It returns before
 all compiler/test-binary invocations and retains its temporary files for review.
 
-Focused sanitizer checks run actual event-hoisting, query-result, mapping, external-buffer,
+Focused sanitizer checks run actual event-hoisting, query-result, mapping, sync-type, external-buffer,
 sampler creation, cache-metadata, attachment-`NONE`, resource-preflight, and
 storage-descriptor helpers:
 

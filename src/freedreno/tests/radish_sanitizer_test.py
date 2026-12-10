@@ -55,6 +55,7 @@ def main():
             extract(memory.replace('VKAPI_ATTR VkResult VKAPI_CALL', 'VkResult'), name)
             for name in ('rd_MapMemory2', 'rd_UnmapMemory2', 'rd_mapped_range_size',
                          'rd_FlushMappedMemoryRanges', 'rd_InvalidateMappedMemoryRanges')))
+        (directory / 'sync_type_under_test.h').write_text(extract(instance, 'rd_sync_type_usable'))
         (directory / 'external_buffer_under_test.h').write_text(
             extract(instance, 'rd_GetPhysicalDeviceExternalBufferProperties'))
         (directory / 'sampler_create_under_test.h').write_text(
@@ -65,6 +66,7 @@ def main():
             (args.cc, 'radish_event_wait_test.c', '-std=gnu11'),
             (args.cc, 'radish_query_results_test.c', '-std=gnu11'),
             (args.cc, 'radish_map_memory2_test.c', '-std=gnu11'),
+            (args.cc, 'radish_sync_type_test.c', '-std=gnu11'),
             (args.cc, 'radish_external_buffer_test.c', '-std=gnu11'),
             (args.cc, 'radish_sampler_create_test.c', '-std=gnu11'),
             (args.cxx, 'radish_cache_metadata_test.cpp', '-std=c++17'),
@@ -86,7 +88,7 @@ def main():
                    ('AddressSanitizer', 'LeakSanitizer', 'UndefinedBehaviorSanitizer', 'runtime error:')):
                 raise RuntimeError(f'{source}: sanitizer diagnostic despite successful exit')
             print(f'SANITIZER PASS: {source}')
-    print('Sanitized event, query, mapping, external-buffer, sampler, cache, resource-preflight, attachment-NONE, and '
+    print('Sanitized event, query, mapping, sync-type, external-buffer, sampler, cache, resource-preflight, attachment-NONE, and '
           'storage-descriptor checks; not a whole-driver or GPU sanitizer run.')
 
 
