@@ -28,6 +28,24 @@ to select a different build. The GitHub Actions Radish host workflow runs the
 same gate in normal and UBSan-instrumented driver builds; it does not provide
 A506 hardware coverage.
 
+## Release builds
+
+The **Radish release builds** GitHub Actions workflow can be started manually
+from the Actions tab; it uploads x86-64 and aarch64 Linux archives as workflow
+artifacts. Publishing a GitHub Release runs the same build and, only after
+both architecture jobs pass, attaches archives and SHA-256 files to that
+release. It does not create or publish a GitHub Release on its own. Existing
+assets with the same names are not overwritten automatically.
+
+Both builds run on Ubuntu 24.04 using glibc and dynamically linked system
+libraries. In particular, the aarch64 artifact is **not** an Android, KGSL,
+or postmarketOS/musl build and is not guaranteed to run on a given device.
+Neither host testing nor the release workflow validates GPU execution. Each
+archive contains a manifest with a library path relative to the manifest, a
+license and usage notes. Verify its checksum and test in a private directory;
+do not overwrite installed drivers. For Vince's usual pmbootstrap/musl setup,
+use the aarch64 build instructions below instead.
+
 ## Kernel backend inventory (including Vince 4.19 forks)
 
 Run the read-only inventory on the target before building or staging an ICD:
