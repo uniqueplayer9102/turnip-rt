@@ -38,12 +38,19 @@ def main():
                 assert packaged['ICD']['library_path'] == './libvulkan_radish.so'
                 assert packaged['ICD']['api_version'] == original['ICD']['api_version']
                 assert packaged['ICD']['library_arch'] == '64'
-                assert b'not an Android/KGSL or musl build' in tar.extractfile('README.txt').read()
+                assert b'Not a musl build.' in tar.extractfile('README.txt').read()
             checksum = (out / (archive.name + '.sha256')).read_text().split()
             assert checksum == [hashlib.sha256(archive.read_bytes()).hexdigest(), archive.name]
             before = archive.read_bytes()
             mod.package(driver, manifest, out, arch, 'deadbeef', license_file)
             assert archive.read_bytes() == before
+        driver.write_bytes(elf(183))
+        musl = mod.package(driver, manifest, root / 'musl', 'aarch64', 'deadbeef', license_file, 'musl')
+        assert musl.name == 'radish-linux-aarch64-musl.tar.gz'
+        with tarfile.open(musl) as tar:
+            readme = tar.extractfile('README.txt').read()
+            assert b'Alpine Linux 3.22' in readme and b'Not a glibc build.' in readme
+        assert (musl.parent / (musl.name + '.sha256')).is_file()
         for invalid_driver in (b'', b'bad', elf(62), elf(183, 2), elf(183)[:20]):
             driver.write_bytes(invalid_driver)
             try:
