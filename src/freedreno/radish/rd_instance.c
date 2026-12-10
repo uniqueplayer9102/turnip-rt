@@ -19,7 +19,14 @@ rd_GetPhysicalDeviceExternalBufferProperties(VkPhysicalDevice handle,
    const VkPhysicalDeviceExternalBufferInfo *info,
    VkExternalBufferProperties *properties)
 {
+   (void)handle;
    VkExternalMemoryProperties memory = {0};
+   /* rd_CreateBuffer rejects all create flags, including sparse and protected
+    * buffers. Do not report external-memory support for those configurations. */
+   if (info->flags) {
+      properties->externalMemoryProperties = memory;
+      return;
+   }
    switch (info->handleType) {
    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
@@ -130,6 +137,8 @@ static const struct vk_device_extension_table rd_device_extensions = {
    .KHR_relaxed_block_layout = true,
    .EXT_physical_device_drm = true,
    .KHR_sampler_mirror_clamp_to_edge = true,
+   /* Mesa runtime implements private-data slots for Vulkan objects. */
+   .EXT_private_data = true,
    .EXT_host_query_reset = true,
    .EXT_multi_draw = true,
    .EXT_subgroup_size_control = true,
@@ -406,6 +415,7 @@ rd_try_create_physical(struct vk_instance *instance, drmDevicePtr drm,
       .swapchainMaintenance1 = extensions.KHR_swapchain_maintenance1,
       .presentId = extensions.KHR_present_id,
       .presentWait = extensions.KHR_present_wait,
+      .privateData = true,
       .synchronization2 = true,
       .multiview = true, .occlusionQueryPrecise = true, .hostQueryReset = true,
       .multiDraw = rd_graphics_enabled(),

@@ -23,21 +23,23 @@
    X(DestroyInstance) X(CreateDebugUtilsMessengerEXT) X(DestroyDebugUtilsMessengerEXT) \
    X(SubmitDebugUtilsMessageEXT)
 #define PHYSICAL_FUNCTIONS(X) \
-   X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties2) \
+   X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) X(GetPhysicalDeviceProperties2) \
    X(GetPhysicalDeviceFeatures2) X(EnumerateDeviceExtensionProperties) \
    X(GetPhysicalDeviceQueueFamilyProperties) X(GetPhysicalDeviceMemoryProperties) \
+   X(GetPhysicalDeviceExternalBufferProperties) \
    X(CreateDevice) X(GetDeviceProcAddr)
 #define DEVICE_FUNCTIONS(X) \
    X(DestroyDevice) X(GetDeviceQueue) X(CreateBuffer) X(DestroyBuffer) \
+   X(CreatePrivateDataSlotEXT) X(DestroyPrivateDataSlotEXT) X(SetPrivateDataEXT) X(GetPrivateDataEXT) \
    X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory) X(BindBufferMemory) \
-   X(MapMemory2KHR) X(UnmapMemory2KHR) X(FlushMappedMemoryRanges) X(InvalidateMappedMemoryRanges) \
-   X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) \
+   X(MapMemory) X(UnmapMemory) X(MapMemory2KHR) X(UnmapMemory2KHR) X(FlushMappedMemoryRanges) X(InvalidateMappedMemoryRanges) \
+   X(CreateSampler) X(DestroySampler) X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) \
    X(CreateDescriptorPool) X(DestroyDescriptorPool) X(AllocateDescriptorSets) X(UpdateDescriptorSets) \
    X(CreatePipelineLayout) X(DestroyPipelineLayout) X(CreateShaderModule) X(DestroyShaderModule) \
    X(CreatePipelineCache) X(GetPipelineCacheData) X(DestroyPipelineCache) \
    X(CreateComputePipelines) X(DestroyPipeline) X(CreateCommandPool) X(DestroyCommandPool) \
    X(AllocateCommandBuffers) X(ResetCommandBuffer) X(BeginCommandBuffer) X(EndCommandBuffer) \
-   X(CmdPipelineBarrier) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdDispatch) \
+   X(CmdPipelineBarrier) X(CmdPushConstants) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdDispatch) \
    X(CreateFence) X(DestroyFence) X(ResetFences) X(QueueSubmit) X(WaitForFences)
 #define DECLARE(name) static PFN_vk##name vk##name;
 GLOBAL_FUNCTIONS(DECLARE)
@@ -244,6 +246,7 @@ capabilities(VkPhysicalDevice physical, VkPhysicalDeviceProperties *properties)
    const char *required[] = {
       VK_KHR_MAP_MEMORY_2_EXTENSION_NAME, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
       VK_KHR_SHADER_EXPECT_ASSUME_EXTENSION_NAME, VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME,
+      VK_EXT_PRIVATE_DATA_EXTENSION_NAME,
    };
    for (unsigned i = 0; i < sizeof(required) / sizeof(required[0]); i++)
       REQUIRE(has_extension(extensions, count, required[i]));
@@ -256,8 +259,11 @@ capabilities(VkPhysicalDevice physical, VkPhysicalDeviceProperties *properties)
       REQUIRE(!has_extension(extensions, count, absent[i]));
    free(extensions);
 
+   VkPhysicalDevicePrivateDataFeaturesEXT private_data = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES_EXT,
+   };
    VkPhysicalDeviceMapMemoryPlacedFeaturesEXT placed = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT,
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT, .pNext = &private_data,
    };
    VkPhysicalDeviceShaderFloat16Int8Features arithmetic = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, .pNext = &placed,
@@ -279,6 +285,7 @@ capabilities(VkPhysicalDevice physical, VkPhysicalDeviceProperties *properties)
    };
    vkGetPhysicalDeviceFeatures2(physical, &features);
    REQUIRE(subgroup.subgroupSizeControl && subgroup.computeFullSubgroups && expect.shaderExpectAssume);
+   REQUIRE(private_data.privateData);
    REQUIRE(!placed.memoryMapPlaced && !placed.memoryMapRangePlaced && !placed.memoryUnmapReserve);
    REQUIRE(!addresses.bufferDeviceAddress && !addresses.bufferDeviceAddressCaptureReplay &&
            !addresses.bufferDeviceAddressMultiDevice);
@@ -302,6 +309,21 @@ capabilities(VkPhysicalDevice physical, VkPhysicalDeviceProperties *properties)
    REQUIRE(basic.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT);
    REQUIRE(basic.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT);
    REQUIRE(size.maxComputeWorkgroupSubgroups == properties->limits.maxComputeWorkGroupInvocations / 16);
+   VkPhysicalDeviceExternalBufferInfo external = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
+      .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+   };
+   VkExternalBufferProperties external_properties = {
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES,
+   };
+   vkGetPhysicalDeviceExternalBufferProperties(physical, &external, &external_properties);
+   REQUIRE(external_properties.externalMemoryProperties.externalMemoryFeatures &
+           VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
+   external.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT;
+   vkGetPhysicalDeviceExternalBufferProperties(physical, &external, &external_properties);
+   REQUIRE(!external_properties.externalMemoryProperties.externalMemoryFeatures &&
+           !external_properties.externalMemoryProperties.compatibleHandleTypes);
    REQUIRE(properties->limits.maxComputeWorkGroupInvocations >= 64);
    REQUIRE(properties->limits.maxComputeWorkGroupSize[0] >= 32 &&
            properties->limits.maxComputeWorkGroupSize[1] >= 2);
@@ -340,9 +362,12 @@ create_gpu(struct gpu *gpu, VkPhysicalDevice physical)
    };
    VkDevice rejected = VK_NULL_HANDLE;
    REQUIRE(vkCreateDevice(physical, &device_info, NULL, &rejected) == VK_ERROR_FEATURE_NOT_PRESENT);
+   VkPhysicalDevicePrivateDataFeaturesEXT private_data = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES_EXT, .privateData = VK_TRUE,
+   };
    VkPhysicalDeviceShaderExpectAssumeFeaturesKHR expect = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_EXPECT_ASSUME_FEATURES_KHR,
-      .shaderExpectAssume = VK_TRUE,
+      .pNext = &private_data, .shaderExpectAssume = VK_TRUE,
    };
    VkPhysicalDeviceSubgroupSizeControlFeaturesEXT subgroup = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT,
@@ -351,6 +376,7 @@ create_gpu(struct gpu *gpu, VkPhysicalDevice physical)
    const char *names[] = {
       VK_KHR_MAP_MEMORY_2_EXTENSION_NAME, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
       VK_KHR_SHADER_EXPECT_ASSUME_EXTENSION_NAME, VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME,
+      VK_EXT_PRIVATE_DATA_EXTENSION_NAME,
    };
    device_info.pEnabledFeatures = NULL;
    device_info.pNext = &subgroup;
@@ -363,11 +389,44 @@ create_gpu(struct gpu *gpu, VkPhysicalDevice physical)
    DEVICE_FUNCTIONS(LOAD_DEVICE)
 #undef LOAD_DEVICE
    vkGetDeviceQueue(gpu->device, family, 0, &gpu->queue);
+   /* The two enum fields below are ignored in this configuration. Exercise
+    * the actual loader/ICD path, including Mesa's sampler state initialization. */
+   VkSamplerCreateInfo sampler_info = {
+      .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+      .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST,
+      .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+      .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+      .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+      .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+      .compareEnable = VK_FALSE, .compareOp = VK_COMPARE_OP_MAX_ENUM,
+      .borderColor = VK_BORDER_COLOR_MAX_ENUM,
+   };
+   VkSampler sampler;
+   CHECK(vkCreateSampler(gpu->device, &sampler_info, NULL, &sampler));
+   vkDestroySampler(gpu->device, sampler, NULL);
    VkBufferCreateInfo buffer = {
       .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = BUFFER_SIZE,
       .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
    };
    CHECK(vkCreateBuffer(gpu->device, &buffer, NULL, &gpu->buffer));
+   VkPrivateDataSlotCreateInfoEXT slot_info = {
+      .sType = VK_STRUCTURE_TYPE_PRIVATE_DATA_SLOT_CREATE_INFO_EXT,
+   };
+   VkPrivateDataSlotEXT slots[2];
+   CHECK(vkCreatePrivateDataSlotEXT(gpu->device, &slot_info, NULL, &slots[0]));
+   CHECK(vkCreatePrivateDataSlotEXT(gpu->device, &slot_info, NULL, &slots[1]));
+   uint64_t data = UINT64_MAX;
+   vkGetPrivateDataEXT(gpu->device, VK_OBJECT_TYPE_BUFFER, (uint64_t)(uintptr_t)gpu->buffer, slots[0], &data);
+   REQUIRE(data == 0);
+   CHECK(vkSetPrivateDataEXT(gpu->device, VK_OBJECT_TYPE_BUFFER,
+                             (uint64_t)(uintptr_t)gpu->buffer, slots[0], UINT64_C(0x123456789abcdef0)));
+   vkGetPrivateDataEXT(gpu->device, VK_OBJECT_TYPE_BUFFER, (uint64_t)(uintptr_t)gpu->buffer, slots[1], &data);
+   REQUIRE(data == 0);
+   vkGetPrivateDataEXT(gpu->device, VK_OBJECT_TYPE_BUFFER, (uint64_t)(uintptr_t)gpu->buffer, slots[0], &data);
+   REQUIRE(data == UINT64_C(0x123456789abcdef0));
+   vkDestroyPrivateDataSlotEXT(gpu->device, slots[0], NULL);
+   vkDestroyPrivateDataSlotEXT(gpu->device, slots[1], NULL);
+   puts("RADISH_ENABLEMENT_PRIVATE_DATA PASS slots=2");
    VkMemoryRequirements requirements;
    vkGetBufferMemoryRequirements(gpu->device, gpu->buffer, &requirements);
    VkPhysicalDeviceMemoryProperties memory_properties;
@@ -402,6 +461,20 @@ create_gpu(struct gpu *gpu, VkPhysicalDevice physical)
    VkMemoryUnmapInfoKHR unmap = {.sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = gpu->memory};
    CHECK(vkUnmapMemory2KHR(gpu->device, &unmap));
    gpu->mapped = NULL;
+   /* Vulkan permits byte offsets; the returned pointer minus the offset is
+    * aligned, rather than the offset itself. Check the real ICD on device. */
+   map.offset = 1;
+   void *unaligned_map = NULL;
+   CHECK(vkMapMemory2KHR(gpu->device, &map, &unaligned_map));
+   VkPhysicalDeviceProperties properties;
+   vkGetPhysicalDeviceProperties(physical, &properties);
+   REQUIRE(((uintptr_t)unaligned_map - map.offset) % properties.limits.minMemoryMapAlignment == 0);
+   CHECK(vkUnmapMemory2KHR(gpu->device, &unmap));
+   void *legacy_map = NULL;
+   CHECK(vkMapMemory(gpu->device, gpu->memory, 1, VK_WHOLE_SIZE, 0, &legacy_map));
+   REQUIRE(((uintptr_t)legacy_map - 1) % properties.limits.minMemoryMapAlignment == 0);
+   vkUnmapMemory(gpu->device, gpu->memory);
+   map.offset = 0;
    CHECK(vkMapMemory2KHR(gpu->device, &map, (void **)&gpu->mapped));
    if (!gpu->coherent)
       CHECK(vkInvalidateMappedMemoryRanges(gpu->device, 1, &range));
@@ -451,6 +524,24 @@ create_gpu(struct gpu *gpu, VkPhysicalDevice physical)
       .commandPool = gpu->command_pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1,
    };
    CHECK(vkAllocateCommandBuffers(gpu->device, &command, &gpu->command));
+   /* Common stage masks may include stages unavailable on this device. */
+   const VkShaderStageFlags masks[] = {VK_SHADER_STAGE_ALL_GRAPHICS, VK_SHADER_STAGE_ALL};
+   for (unsigned i = 0; i < sizeof(masks) / sizeof(masks[0]); i++) {
+      VkPushConstantRange push_range = {.stageFlags = masks[i], .offset = 0, .size = 4};
+      VkPipelineLayoutCreateInfo push_layout_info = {
+         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+         .pushConstantRangeCount = 1, .pPushConstantRanges = &push_range,
+      };
+      VkPipelineLayout push_layout;
+      CHECK(vkCreatePipelineLayout(gpu->device, &push_layout_info, NULL, &push_layout));
+      VkCommandBufferBeginInfo push_begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+      CHECK(vkBeginCommandBuffer(gpu->command, &push_begin));
+      uint32_t value = 0x12345678;
+      vkCmdPushConstants(gpu->command, push_layout, masks[i], 0, sizeof(value), &value);
+      CHECK(vkEndCommandBuffer(gpu->command));
+      CHECK(vkResetCommandBuffer(gpu->command, 0));
+      vkDestroyPipelineLayout(gpu->device, push_layout, NULL);
+   }
    VkFenceCreateInfo fence = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
    CHECK(vkCreateFence(gpu->device, &fence, NULL, &gpu->fence));
 }

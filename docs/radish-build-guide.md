@@ -6,13 +6,13 @@ talks to Adreno via freedreno's `fd_pipe`/`fd_device` layer.
 
 Two builds are useful:
 
-1. A **host build** in WSL for fast compile and unit-test feedback.
+1. A **host build** on Linux (including WSL) for fast compile and unit-test feedback.
 2. An **aarch64 build** in the pmbootstrap chroot for anything that runs on the
    Xiaomi Redmi 5 Plus (`vince`, Adreno 506).
 
-The repository root is `/home/uni/turnip-rt`. An existing host build directory
-is `/home/uni/turnip-rt-build-radish.000ecfma`; reuse it unless you need a clean
-configuration.
+Run host commands below from the repository root. The examples use `build/`;
+if using a different configured build directory, set `RADISH_BUILD` for the gate
+and substitute that directory in the other commands.
 
 ## 0. Agent-proofing gate (run before every commit)
 
@@ -23,8 +23,12 @@ configuration.
 Builds `libvulkan_radish.so`, then runs the correctness unit test (which
 also verifies the test stubs still match `rd_private.h`), the polygon-mode
 test, and the full `meson test --suite radish`. Do not commit if it fails.
+Use `RADISH_BUILD=/path/to/configured-build ./build-support/radish-check.sh`
+to select a different build. The GitHub Actions Radish host workflow runs the
+same gate in normal and UBSan-instrumented driver builds; it does not provide
+A506 hardware coverage.
 
-## 1. Host build (WSL)
+## 1. Host build (Linux)
 
 Prerequisites: `meson`, `ninja`, `cc`/`c++`, `bison`, `flex`, Python 3, and the
 usual Mesa build dependencies. Radish is in `needs_flex_bison`, so flex and
@@ -33,7 +37,6 @@ bison are pulled in like the other Vulkan drivers.
 Minimal configuration, matching the README:
 
 ```sh
-cd /home/uni/turnip-rt
 meson setup build -Dvulkan-drivers=radish -Dplatforms=wayland
 meson compile -C build vulkan_radish radish_icd
 ```
@@ -41,7 +44,7 @@ meson compile -C build vulkan_radish radish_icd
 Build only the driver in the already configured tree:
 
 ```sh
-ninja -C /home/uni/turnip-rt-build-radish.000ecfma -j 6 \
+ninja -C build -j 6 \
       src/freedreno/radish/libvulkan_radish.so
 ```
 
@@ -53,10 +56,9 @@ runtime; the JSON's `library_path` must point at the library you intend to use.
 Two layers exist:
 
 ```sh
-cd /home/uni/turnip-rt
 python3 src/freedreno/tests/radish_correctness_unit_test.py --include include
 python3 src/freedreno/tests/radish_storage_format_audit.py
-meson test -C /home/uni/turnip-rt-build-radish.000ecfma --suite radish --print-errorlogs
+meson test -C build --suite radish --print-errorlogs
 ```
 
 The storage-format audit needs no compiler or GPU: it checks the public storage
@@ -89,7 +91,7 @@ and exact-fit source/destination binding offsets, with harness guards for both,
 zero-sized copy/fill handling,
 type-specific null-data/alignment/size checks, with buffer and memory bounds
 enlarged together so the 64 KiB update limit is not masked, and zero-count
-indexed no-ops. Newer cases cover mapping alignment and coherent-range
+indexed no-ops. Newer cases cover unaligned mapping offsets and coherent-range
 validation, DMA-BUF ownership/failure cleanup, shifted robust-buffer offsets,
 invalid trace timestamps, precise-query feature gating, cached native resource
 layouts/linkage/register/instruction bounds, immediate-constant padding, and
@@ -103,8 +105,9 @@ Use `python3 src/freedreno/tests/radish_correctness_unit_test.py --source-only`
 for the complete source assertion and mock-generation pass. It returns before
 all compiler/test-binary invocations and retains its temporary files for review.
 
-Focused sanitizer checks run actual event-hoisting, cache-metadata, attachment-`NONE`,
-resource-preflight, and storage-descriptor helpers:
+Focused sanitizer checks run actual event-hoisting, query-result, external-buffer,
+sampler creation, cache-metadata, attachment-`NONE`, resource-preflight, and
+storage-descriptor helpers:
 
 ```sh
 python3 src/freedreno/tests/radish_sanitizer_test.py
@@ -126,16 +129,20 @@ python3 src/freedreno/tests/radish_enablement_test.py --device --icd-json /path/
 ```
 
 Device mode checks feature advertisement/enabling, unsupported-feature rejection,
-map/unmap2 sentinel preservation, subgroup membership/election/full-subgroup
-execution and expect/assume with nonsemantic instructions. Cold and imported-cache
+legacy and map/unmap2 unaligned offsets, sentinel preservation, external-buffer
+capabilities, ignored sampler fields, push-constant stage masks, private-data slot
+round trips, subgroup membership/election/full-subgroup execution and
+expect/assume with nonsemantic instructions. Cold and imported-cache
 pipelines must produce the same guarded readbacks; importing cache data does not
-by itself prove an internal cache hit. All 18 small dispatch cases passed on
-vince/A506. The property runner covers descriptor coverage/type and subgroup
+by itself prove an internal cache hit. The earlier 18 small dispatch cases passed on
+vince/A506; newly added API checks still need a device run. The property runner covers descriptor coverage/type and subgroup
 validation, not complete descriptor-update rollover semantics or cache parsing.
 
 ## 3. aarch64 build (pmbootstrap chroot)
 
 The phone build is driven by an APKBUILD, not by the host Meson options.
+The absolute paths in this section are examples from one pmbootstrap setup;
+adjust them to your checkout and chroot before running the commands.
 
 APKBUILD location:
 

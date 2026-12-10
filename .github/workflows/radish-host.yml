@@ -1,0 +1,40 @@
+name: Radish host checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  radish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [none, undefined]
+    env:
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config ninja-build flex bison \
+            libdrm-dev libwayland-dev wayland-protocols libzstd-dev zlib1g-dev \
+            python3-venv
+          python3 -m venv "$RUNNER_TEMP/radish-venv"
+          "$RUNNER_TEMP/radish-venv/bin/pip" install 'meson>=1.4,<2' mako pyyaml packaging
+          echo "$RUNNER_TEMP/radish-venv/bin" >> "$GITHUB_PATH"
+      - name: Configure
+        run: |
+          meson setup build -Dvulkan-drivers=radish -Dgallium-drivers= \
+            -Dplatforms=wayland -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
+            -Dopengl=false -Dglx=disabled -Dglvnd=disabled -Dllvm=disabled \
+            -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
+            -Db_sanitize=${{ matrix.sanitizer }}
+      - name: Build and run host gate
+        run: ./build-support/radish-check.sh

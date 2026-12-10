@@ -3,18 +3,15 @@
 # test that caught the 500b6ac breakage. Run this before committing any
 # change (especially AI-generated ones). Usage:
 #   RADISH_BUILD=/path/to/build ./build-support/radish-check.sh
-# Defaults to a sibling build dir (../turnip-rt-build-*) or ./build.
+# Defaults to ./build.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 BUILD=${RADISH_BUILD:-}
 if [ -z "$BUILD" ]; then
-  for candidate in "$ROOT/build" "$ROOT/../turnip-rt-build-radish.000ecfma"; do
-    if [ -f "$candidate/meson-info/meson-info.json" ]; then BUILD=$candidate; break; fi
-  done
-fi
-if [ -z "$BUILD" ]; then
   BUILD="$ROOT/build"
-  meson setup "$BUILD" -Dvulkan-drivers=radish -Dplatforms=wayland
+  if [ ! -f "$BUILD/meson-info/meson-info.json" ]; then
+    meson setup "$BUILD" -Dvulkan-drivers=radish -Dplatforms=wayland
+  fi
 fi
 echo "== build ($BUILD)"
 ninja -C "$BUILD" -j "${RADISH_JOBS:-6}" src/freedreno/radish/libvulkan_radish.so

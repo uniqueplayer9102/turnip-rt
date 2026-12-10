@@ -117,6 +117,8 @@ def main():
                                ('presentId', 'KHR_present_id'), ('presentWait', 'KHR_present_wait')):
         assert '.' + feature + ' = extensions.' + extension in instance
     assert 'rd_device_extensions_for_wsi(&extensions, rd_graphics_enabled(), timeline);' in instance
+    assert '.EXT_private_data = true' in instance
+    assert '.privateData = true' in instance
     assert 'extensions.KHR_timeline_semaphore = timeline;' in instance
     for extension in ('EXT_present_mode_fifo_latest_ready', 'KHR_present_mode_fifo_latest_ready',
                       'EXT_present_timing', 'KHR_present_id2', 'KHR_present_wait2'):
@@ -132,7 +134,7 @@ def main():
     assert event_wait.index('rd_CmdPipelineBarrier2(') < event_wait.index('recorded[render_index + i] = wait;')
     assert 'barrier->render_pass_barrier = command->vk.runtime_rp_barrier;' in event_wait
     push_command = extract(command, 'rd_CmdPushConstants')
-    assert 'stages & ~supported' in push_command
+    assert 'stages != VK_SHADER_STAGE_ALL && (stages & ~core)' in push_command
     assert 'VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT' in push_command
     assert 'memset(primary->gfx_push, 0, sizeof(primary->gfx_push));' in extract(
         command, 'rd_CmdExecuteCommands')
@@ -178,7 +180,7 @@ def main():
     assert '.minMemoryMapAlignment = RD_MIN_MEMORY_MAP_ALIGNMENT' in instance
     memory_source = (driver / 'rd_memory.c').read_text().replace(
         'VKAPI_ATTR VkResult VKAPI_CALL', 'VkResult')
-    assert 'info->offset & (RD_MIN_MEMORY_MAP_ALIGNMENT - 1)' in memory_source
+    assert 'info->offset & (RD_MIN_MEMORY_MAP_ALIGNMENT - 1)' not in extract(memory_source, 'rd_MapMemory2')
     for name in ('rd_FlushMappedMemoryRanges', 'rd_InvalidateMappedMemoryRanges'):
         body = extract(memory_source, name)
         assert body.index('rd_mapped_range_size') < body.index('if (!memory->cached)')
@@ -371,6 +373,10 @@ def main():
             extract(instance, 'rd_device_extensions_for_wsi'))
         (directory / 'sampler_info_under_test.h').write_text(
             extract(image_src, 'rd_sampler_pnext_supported'))
+        (directory / 'sampler_create_under_test.h').write_text(
+            extract(image_src, 'rd_sampler_pnext_supported') +
+            extract(image_src, 'rd_sampler_normalize_ignored') +
+            extract(image_src.replace('VKAPI_ATTR VkResult VKAPI_CALL', 'VkResult'), 'rd_CreateSampler'))
         create_sampler = extract(image_src.replace('VKAPI_ATTR VkResult VKAPI_CALL', 'VkResult'),
                                  'rd_CreateSampler')
         assert create_sampler.index('rd_sampler_pnext_supported') < \
@@ -463,6 +469,11 @@ def main():
                 'rd_clear_rect_fits', 'rd_CmdClearAttachments', 'rd_meta_subresource',
                 'rd_offset_fits', 'rd_resolve_box_fits', 'rd_meta_images_valid',
                 'rd_offsets', 'rd_CmdBlitImage2', 'rd_CmdResolveImage2')))
+        (directory / 'external_buffer_under_test.h').write_text(
+            extract(instance, 'rd_GetPhysicalDeviceExternalBufferProperties'))
+        (directory / 'query_results_under_test.h').write_text(''.join(
+            extract(query, name) for name in ('rd_query_range', 'rd_query_layout',
+                                               'rd_query_wait', 'rd_query_store', 'rd_query_results')))
         begin_query = extract(query, 'rd_CmdBeginQuery')
         assert 'flags & ~VK_QUERY_CONTROL_PRECISE_BIT' in begin_query
         assert 'enabled_features.occlusionQueryPrecise' in begin_query
@@ -632,6 +643,9 @@ def main():
                                              (args.cc, 'radish_audit_resources_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_storage_descriptor_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_audit_event_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_query_results_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_external_buffer_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_sampler_create_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_audit_unmap_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_allocate_memory_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_stencil_copy_test.c', '-std=gnu11'),

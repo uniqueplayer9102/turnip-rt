@@ -16,7 +16,7 @@ struct rd_memory {
 #define FD_BO_PREP_READ 1
 #define FD_BO_PREP_WRITE 2
 #define RD_MIN_MEMORY_MAP_ALIGNMENT 64
-static uint8_t storage[256];
+_Alignas(RD_MIN_MEMORY_MAP_ALIGNMENT) static uint8_t storage[256];
 static int prep_result;
 static unsigned flush_count, invalidate_count;
 static void *last_address;
@@ -45,8 +45,10 @@ int main(void)
    assert(!memory.map);
    map.flags = 0;
    map.offset = 65;
-   assert(rd_MapMemory2(d, &map, &out) == VK_ERROR_MEMORY_MAP_FAILED);
-   assert(!memory.map);
+   assert(rd_MapMemory2(d, &map, &out) == VK_SUCCESS);
+   assert(out == storage + 65 && memory.map_offset == 65 && memory.map_end == 193);
+   assert(((uintptr_t)out - map.offset) % RD_MIN_MEMORY_MAP_ALIGNMENT == 0);
+   assert(rd_UnmapMemory2(d, &unmap) == VK_SUCCESS);
    map.offset = 64;
    prep_result = -1;
    assert(rd_MapMemory2(d, &map, &out) == VK_ERROR_MEMORY_MAP_FAILED);
