@@ -246,7 +246,7 @@ capabilities(VkPhysicalDevice physical, VkPhysicalDeviceProperties *properties)
    const char *required[] = {
       VK_KHR_MAP_MEMORY_2_EXTENSION_NAME, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
       VK_KHR_SHADER_EXPECT_ASSUME_EXTENSION_NAME, VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME,
-      VK_EXT_PRIVATE_DATA_EXTENSION_NAME,
+      VK_EXT_PRIVATE_DATA_EXTENSION_NAME, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME,
    };
    for (unsigned i = 0; i < sizeof(required) / sizeof(required[0]); i++)
       REQUIRE(has_extension(extensions, count, required[i]));
@@ -259,8 +259,11 @@ capabilities(VkPhysicalDevice physical, VkPhysicalDeviceProperties *properties)
       REQUIRE(!has_extension(extensions, count, absent[i]));
    free(extensions);
 
+   VkPhysicalDeviceMemoryPriorityFeaturesEXT memory_priority = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT,
+   };
    VkPhysicalDevicePrivateDataFeaturesEXT private_data = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES_EXT,
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES_EXT, .pNext = &memory_priority,
    };
    VkPhysicalDeviceMapMemoryPlacedFeaturesEXT placed = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT, .pNext = &private_data,
@@ -285,7 +288,7 @@ capabilities(VkPhysicalDevice physical, VkPhysicalDeviceProperties *properties)
    };
    vkGetPhysicalDeviceFeatures2(physical, &features);
    REQUIRE(subgroup.subgroupSizeControl && subgroup.computeFullSubgroups && expect.shaderExpectAssume);
-   REQUIRE(private_data.privateData);
+   REQUIRE(private_data.privateData && memory_priority.memoryPriority);
    REQUIRE(!placed.memoryMapPlaced && !placed.memoryMapRangePlaced && !placed.memoryUnmapReserve);
    REQUIRE(!addresses.bufferDeviceAddress && !addresses.bufferDeviceAddressCaptureReplay &&
            !addresses.bufferDeviceAddressMultiDevice);
@@ -362,8 +365,12 @@ create_gpu(struct gpu *gpu, VkPhysicalDevice physical)
    };
    VkDevice rejected = VK_NULL_HANDLE;
    REQUIRE(vkCreateDevice(physical, &device_info, NULL, &rejected) == VK_ERROR_FEATURE_NOT_PRESENT);
+   VkPhysicalDeviceMemoryPriorityFeaturesEXT memory_priority = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT, .memoryPriority = VK_TRUE,
+   };
    VkPhysicalDevicePrivateDataFeaturesEXT private_data = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES_EXT, .privateData = VK_TRUE,
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIVATE_DATA_FEATURES_EXT,
+      .pNext = &memory_priority, .privateData = VK_TRUE,
    };
    VkPhysicalDeviceShaderExpectAssumeFeaturesKHR expect = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_EXPECT_ASSUME_FEATURES_KHR,
@@ -376,7 +383,7 @@ create_gpu(struct gpu *gpu, VkPhysicalDevice physical)
    const char *names[] = {
       VK_KHR_MAP_MEMORY_2_EXTENSION_NAME, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
       VK_KHR_SHADER_EXPECT_ASSUME_EXTENSION_NAME, VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME,
-      VK_EXT_PRIVATE_DATA_EXTENSION_NAME,
+      VK_EXT_PRIVATE_DATA_EXTENSION_NAME, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME,
    };
    device_info.pEnabledFeatures = NULL;
    device_info.pNext = &subgroup;
@@ -444,6 +451,18 @@ create_gpu(struct gpu *gpu, VkPhysicalDevice physical)
       .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
       .allocationSize = requirements.size, .memoryTypeIndex = memory_type,
    };
+   VkMemoryPriorityAllocateInfoEXT allocation_priority = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT,
+   };
+   allocation.pNext = &allocation_priority;
+   const float priorities[] = {0.0f, 0.5f, 1.0f};
+   for (unsigned i = 0; i < sizeof(priorities) / sizeof(priorities[0]); i++) {
+      allocation_priority.priority = priorities[i];
+      VkDeviceMemory test_memory;
+      CHECK(vkAllocateMemory(gpu->device, &allocation, NULL, &test_memory));
+      vkFreeMemory(gpu->device, test_memory, NULL);
+   }
+   allocation_priority.priority = 0.5f;
    CHECK(vkAllocateMemory(gpu->device, &allocation, NULL, &gpu->memory));
    CHECK(vkBindBufferMemory(gpu->device, gpu->buffer, gpu->memory, 0));
    VkMemoryMapInfoKHR map = {

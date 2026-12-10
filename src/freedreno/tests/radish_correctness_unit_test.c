@@ -2465,9 +2465,16 @@ static void test_growth(void)
 
 static void test_restart(void)
 {
+   const uint8_t indices8[] = {0xff, 0, 1, 2, 0xff, 0xff, 3, 4, 5, 0xff};
    const uint16_t indices16[] = {0xffff, 0, 1, 2, 0xffff, 0xffff, 3, 4, 5, 0xffff};
    const uint32_t indices32[] = {0xffffffff, 0, 1, 2, 0xffffffff, 0xffffffff, 3, 4, 5, 0xffffffff};
    uint64_t vertices, primitives;
+   rd_restart_counts(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, 0,
+      indices8, 10, 1, &vertices, &primitives);
+   assert(vertices == 6 && primitives == 2);
+   rd_restart_counts(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, 0,
+      indices8, 10, 1, &vertices, &primitives);
+   assert(vertices == 6 && primitives == 4);
    rd_restart_counts(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, 0,
       (const uint8_t *)indices16, 10, 2, &vertices, &primitives);
    assert(vertices == 6 && primitives == 2);

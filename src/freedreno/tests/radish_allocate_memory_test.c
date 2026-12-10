@@ -197,6 +197,21 @@ int main(void)
    assert(bo.bo_reuse == NO_CACHE && flush_calls == 1 && flushed_size == sizeof(mapping));
    assert(!gem_close_calls && !destroy_calls && !bo_delete_calls);
 
+   /* The extension accepts priority hints at either end of the range and
+    * the default; the backend deliberately uses the same policy for all. */
+   VkMemoryPriorityAllocateInfoEXT priority = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT,
+   };
+   const float priorities[] = {0.0f, 0.5f, 1.0f};
+   info.pNext = &priority;
+   info.memoryTypeIndex = 0;
+   for (unsigned i = 0; i < ARRAY_SIZE(priorities); i++) {
+      reset_mocks();
+      priority.priority = priorities[i];
+      assert(rd_AllocateMemory((VkDevice)(uintptr_t)&device, &info, NULL, &out) == VK_SUCCESS);
+      assert(out == rd_memory_to_handle(&memory) && memory.bo == &bo && !memory.cached);
+   }
+
    VkImportMemoryFdInfoKHR import = {
       .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
       .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,

@@ -2982,11 +2982,14 @@ rd_restart_counts(VkPrimitiveTopology topology, uint32_t patch, const uint8_t *i
                   uint32_t count, uint32_t index_size, uint64_t *vertices, uint64_t *primitives)
 {
    uint32_t segment = 0;
-   uint32_t restart = index_size == 2 ? UINT16_MAX : UINT32_MAX;
+   uint32_t restart = index_size == 1 ? UINT8_MAX :
+                      index_size == 2 ? UINT16_MAX : UINT32_MAX;
    *vertices = *primitives = 0;
    for (uint32_t i = 0; i < count; i++) {
       uint32_t index;
-      if (index_size == 2) {
+      if (index_size == 1) {
+         index = indices[i];
+      } else if (index_size == 2) {
          uint16_t value;
          memcpy(&value, indices + (size_t)i * 2, sizeof(value));
          index = value;

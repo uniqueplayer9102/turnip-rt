@@ -30,21 +30,21 @@ A506 hardware coverage.
 
 ## Release builds
 
-The **Radish release builds** GitHub Actions workflow can be started manually
-from the Actions tab; it uploads x86-64 and aarch64 Linux archives as workflow
-artifacts. Publishing a GitHub Release runs the same build and, only after
-both architecture jobs pass, attaches archives and SHA-256 files to that
-release. It does not create or publish a GitHub Release on its own. Existing
-assets with the same names are not overwritten automatically.
+The **Radish release builds** GitHub Actions workflow builds x86-64 and
+aarch64 Linux/glibc archives on Ubuntu 24.04, plus an aarch64 musl archive in
+Alpine Linux 3.22. Manual and pull-request runs upload workflow artifacts;
+publishing a GitHub Release attaches archives and SHA-256 files only after
+all three jobs pass. It does not create a release or overwrite existing assets.
 
-Both builds run on Ubuntu 24.04 using glibc and dynamically linked system
-libraries. In particular, the aarch64 artifact is **not** an Android, KGSL,
-or postmarketOS/musl build and is not guaranteed to run on a given device.
-Neither host testing nor the release workflow validates GPU execution. Each
-archive contains a manifest with a library path relative to the manifest, a
-license and usage notes. Verify its checksum and test in a private directory;
-do not overwrite installed drivers. For Vince's usual pmbootstrap/musl setup,
-use the aarch64 build instructions below instead.
+The glibc jobs run the full host gate. The Alpine job builds the driver and
+runs selected unsanitized host tests and an ICD instance smoke test; it does
+not run the full host gate or sanitizers. The musl archive targets Alpine's
+ABI and dynamically linked libraries, and is a candidate for postmarketOS,
+not a guarantee it works on a particular installation. None of these packages
+is an Android/KGSL build or has GPU validation. Test in a private directory
+and do not overwrite installed drivers. Each archive contains a relocatable
+manifest, license and usage notes. For a known postmarketOS toolchain, the
+pmbootstrap procedure below remains an alternative.
 
 ## Kernel backend inventory (including Vince 4.19 forks)
 
@@ -176,7 +176,7 @@ python3 src/freedreno/tests/radish_enablement_test.py --device --icd-json /path/
 
 Device mode checks feature advertisement/enabling, unsupported-feature rejection,
 legacy and map/unmap2 unaligned offsets, sentinel preservation, external-buffer
-capabilities, ignored sampler fields, push-constant stage masks, private-data slot
+capabilities, ignored sampler fields, push-constant stage masks, memory-priority hints, private-data slot
 round trips, subgroup membership/election/full-subgroup execution and
 expect/assume with nonsemantic instructions. Cold and imported-cache
 pipelines must produce the same guarded readbacks; importing cache data does not

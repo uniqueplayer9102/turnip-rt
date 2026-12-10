@@ -2,6 +2,7 @@ name: Radish release builds
 
 on:
   workflow_dispatch:
+  pull_request:
   release:
     types: [published]
 
@@ -34,7 +35,7 @@ jobs:
           echo "$RUNNER_TEMP/radish-venv/bin" >> "$GITHUB_PATH"
       - name: Configure
         run: |
-          meson setup build --buildtype=release -Dvulkan-drivers=radish -Dgallium-drivers= \
+          meson setup build --buildtype=debugoptimized -Dvulkan-drivers=radish -Dgallium-drivers= \
             -Dplatforms=wayland -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
             -Dopengl=false -Dglx=disabled -Dglvnd=disabled -Dllvm=disabled \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled
@@ -54,6 +55,9 @@ jobs:
             --manifest "$manifest" --license LICENSE --output artifacts \
             --arch "$RADISH_ARCH" --commit "$RADISH_COMMIT"
           (cd artifacts && sha256sum -c ./*.sha256)
+          mkdir unpacked
+          tar -xzf "artifacts/radish-linux-${RADISH_ARCH}.tar.gz" -C unpacked
+          python3 src/freedreno/tests/radish_enablement_test.py --icd "$PWD/unpacked/libvulkan_radish.so"
       - uses: actions/upload-artifact@v4
         with:
           name: radish-linux-${{ matrix.arch }}
@@ -61,10 +65,52 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  musl:
+    name: Linux aarch64 (musl)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and host-test in Alpine
+        env:
+          RADISH_COMMIT: ${{ github.sha }}
+        run: |
+          docker run --rm -e RADISH_COMMIT -v "$PWD:/src" -w /src alpine:3.22 sh -ec '
+            apk add --no-cache build-base meson ninja pkgconf flex bison python3 \
+              py3-mako py3-yaml py3-packaging libdrm-dev wayland-dev wayland-protocols \
+              zstd-dev zlib-dev linux-headers
+            meson setup build-musl --buildtype=debugoptimized -Dvulkan-drivers=radish -Dgallium-drivers= \
+              -Dplatforms=wayland -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
+              -Dopengl=false -Dglx=disabled -Dglvnd=disabled -Dllvm=disabled \
+              -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled
+            ninja -C build-musl -j 4 src/freedreno/radish/libvulkan_radish.so
+            meson compile -C build-musl radish_icd
+            python3 src/freedreno/tests/radish_correctness_unit_test.py --include include
+            python3 src/freedreno/tests/radish_validator_property_test.py --no-sanitize
+            python3 src/freedreno/tests/radish_storage_format_audit.py
+            python3 src/freedreno/tests/radish_package_test.py
+            manifest=$(find build-musl/src/freedreno/radish -maxdepth 1 -name "radish_icd*.json" -print)
+            test -n "$manifest" && test -f "$manifest"
+            python3 build-support/radish-package.py \
+              --driver build-musl/src/freedreno/radish/libvulkan_radish.so \
+              --manifest "$manifest" --license LICENSE --output artifacts-musl \
+              --arch aarch64 --libc musl --commit "$RADISH_COMMIT"
+            (cd artifacts-musl && sha256sum -c ./*.sha256)
+            mkdir unpacked-musl
+            tar -xzf artifacts-musl/radish-linux-aarch64-musl.tar.gz -C unpacked-musl
+            python3 src/freedreno/tests/radish_enablement_test.py --icd "$PWD/unpacked-musl/libvulkan_radish.so"
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radish-linux-aarch64-musl
+          path: artifacts-musl/
+          if-no-files-found: error
+          retention-days: 30
+
   publish:
     name: Attach archives to published release
     if: github.event_name == 'release'
-    needs: build
+    needs: [build, musl]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -83,6 +129,8 @@ jobs:
           cd artifacts
           sha256sum -c radish-linux-x86_64.tar.gz.sha256
           sha256sum -c radish-linux-aarch64.tar.gz.sha256
+          sha256sum -c radish-linux-aarch64-musl.tar.gz.sha256
           gh release upload "$RELEASE_TAG" \
             radish-linux-x86_64.tar.gz radish-linux-x86_64.tar.gz.sha256 \
-            radish-linux-aarch64.tar.gz radish-linux-aarch64.tar.gz.sha256
+            radish-linux-aarch64.tar.gz radish-linux-aarch64.tar.gz.sha256 \
+            radish-linux-aarch64-musl.tar.gz radish-linux-aarch64-musl.tar.gz.sha256
