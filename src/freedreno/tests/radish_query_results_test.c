@@ -37,8 +37,94 @@ static int cnd_timedwait(int *condition, int *mutex, const struct timespec *dead
 }
 #include "query_results_under_test.h"
 
+/* Compare the production copy routine with a byte-level reference for all
+ * availability combinations, result widths, and representative statistics
+ * masks. Guard bytes make overwrites (including stride padding) observable. */
+static void
+reference_store(uint8_t *dst, uint64_t value, unsigned width)
+{
+   if (width == 4) {
+      uint32_t v = (uint32_t)value;
+      memcpy(dst, &v, sizeof(v));
+   } else {
+      memcpy(dst, &value, sizeof(value));
+   }
+}
+
+static void
+query_matrix(void)
+{
+   struct rd_device device = {0};
+   struct rd_query_pool pool = { .vk.query_count = 3 };
+   const uint32_t masks[] = {1, 1u << 10, 0x401, 0x555, 0x7ff};
+   unsigned cases = 0;
+   for (unsigned kind = 0; kind < 3; kind++) {
+      pool.vk.query_type = kind == 0 ? VK_QUERY_TYPE_OCCLUSION :
+                           kind == 1 ? VK_QUERY_TYPE_TIMESTAMP : VK_QUERY_TYPE_PIPELINE_STATISTICS;
+      unsigned mask_count = kind == 2 ? sizeof(masks) / sizeof(masks[0]) : 1;
+      for (unsigned m = 0; m < mask_count; m++) {
+         uint32_t mask = kind == 2 ? masks[m] : 1;
+         pool.vk.pipeline_statistics = mask;
+         pool.value_count = (unsigned)__builtin_popcount(mask);
+         for (unsigned i = 0; i < 3; i++)
+            for (unsigned bit = 0; bit < 11; bit++)
+               pool.slots[i].values[bit] = UINT64_C(0xfedcba9876540000) + 0x100 * i + bit;
+         for (unsigned availability = 0; availability < 8; availability++) {
+            for (unsigned i = 0; i < 3; i++)
+               pool.slots[i].available = !!(availability & (1u << i));
+            for (unsigned width = 4; width <= 8; width += 4)
+               for (unsigned with_availability = 0; with_availability < 2; with_availability++)
+                  for (unsigned partial = 0; partial < (kind == 1 ? 1u : 2u); partial++)
+                     for (unsigned first = 0; first <= 3; first++)
+                        for (unsigned count = 0; count <= 3 - first; count++)
+                           for (unsigned padding = 0; padding < 3; padding++) {
+                              VkQueryResultFlags flags = (width == 8 ? VK_QUERY_RESULT_64_BIT : 0) |
+                                 (with_availability ? VK_QUERY_RESULT_WITH_AVAILABILITY_BIT : 0) |
+                                 (partial ? VK_QUERY_RESULT_PARTIAL_BIT : 0);
+                              size_t one = (pool.value_count + with_availability) * width;
+                              size_t stride = one + padding * width;
+                              size_t required = count ? (count - 1) * stride + one : 0;
+                              uint8_t actual[512], expected[512];
+                              assert(required + 2 <= sizeof(actual));
+                              memset(actual, 0xa5, sizeof(actual));
+                              memcpy(expected, actual, sizeof(actual));
+                              VkResult status = VK_SUCCESS;
+                              for (unsigned i = 0; i < count; i++) {
+                                 struct rd_query_slot *slot = &pool.slots[first + i];
+                                 uint8_t *dst = expected + 1 + i * stride;
+                                 if (slot->available || partial) {
+                                    unsigned word = 0;
+                                    for (unsigned bit = 0; bit < 11; bit++)
+                                       if (mask & (1u << bit))
+                                          reference_store(dst + word++ * width, slot->values[bit], width);
+                                 } else {
+                                    status = VK_NOT_READY;
+                                 }
+                                 if (with_availability)
+                                    reference_store(dst + pool.value_count * width, slot->available, width);
+                              }
+                              VkResult got = rd_query_results(&device, &pool, first, count,
+                                                              required, actual + 1, stride, flags);
+                              assert(got == status);
+                              assert(!memcmp(actual, expected, sizeof(actual)));
+                              if (required) {
+                                 memset(actual, 0xa5, sizeof(actual));
+                                 assert(rd_query_results(&device, &pool, first, count, required - 1,
+                                                         actual + 1, stride, flags) == VK_ERROR_UNKNOWN);
+                                 for (unsigned i = 0; i < sizeof(actual); i++)
+                                    assert(actual[i] == 0xa5);
+                              }
+                              cases++;
+                           }
+         }
+      }
+   }
+   assert(cases > 10000);
+}
+
 int main(void)
 {
+   query_matrix();
    struct rd_device device = {0};
    struct rd_query_pool pool = {
       .vk = { .query_count = 3, .query_type = VK_QUERY_TYPE_OCCLUSION },

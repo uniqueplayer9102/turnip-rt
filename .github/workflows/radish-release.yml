@@ -1,0 +1,88 @@
+name: Radish release builds
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config ninja-build flex bison \
+            libdrm-dev libwayland-dev wayland-protocols libzstd-dev zlib1g-dev \
+            python3-venv
+          python3 -m venv "$RUNNER_TEMP/radish-venv"
+          "$RUNNER_TEMP/radish-venv/bin/pip" install 'meson>=1.4,<2' mako pyyaml packaging
+          echo "$RUNNER_TEMP/radish-venv/bin" >> "$GITHUB_PATH"
+      - name: Configure
+        run: |
+          meson setup build --buildtype=release -Dvulkan-drivers=radish -Dgallium-drivers= \
+            -Dplatforms=wayland -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
+            -Dopengl=false -Dglx=disabled -Dglvnd=disabled -Dllvm=disabled \
+            -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled
+      - name: Build and run host gate
+        run: ./build-support/radish-check.sh
+      - name: Generate and package ICD
+        env:
+          RADISH_ARCH: ${{ matrix.arch }}
+          RADISH_COMMIT: ${{ github.sha }}
+        run: |
+          meson compile -C build radish_icd
+          manifest=$(find build/src/freedreno/radish -maxdepth 1 -name 'radish_icd*.json' -print)
+          test -n "$manifest" && test -f "$manifest"
+          python3 src/freedreno/tests/radish_package_test.py
+          python3 build-support/radish-package.py \
+            --driver build/src/freedreno/radish/libvulkan_radish.so \
+            --manifest "$manifest" --license LICENSE --output artifacts \
+            --arch "$RADISH_ARCH" --commit "$RADISH_COMMIT"
+          (cd artifacts && sha256sum -c ./*.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radish-linux-${{ matrix.arch }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Attach archives to published release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: radish-linux-*
+          path: artifacts
+          merge-multiple: true
+      - name: Verify and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cd artifacts
+          sha256sum -c radish-linux-x86_64.tar.gz.sha256
+          sha256sum -c radish-linux-aarch64.tar.gz.sha256
+          gh release upload "$RELEASE_TAG" \
+            radish-linux-x86_64.tar.gz radish-linux-x86_64.tar.gz.sha256 \
+            radish-linux-aarch64.tar.gz radish-linux-aarch64.tar.gz.sha256

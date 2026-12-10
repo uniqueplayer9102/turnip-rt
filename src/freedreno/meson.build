@@ -141,6 +141,16 @@ if with_radish_vk
     args : [files('tests/radish_polygon_mode_test.py'), '--build', meson.project_build_root()],
     suite : ['freedreno', 'radish'],
   )
+  test('radish-package',
+    prog_python,
+    args : files('tests/radish_package_test.py'),
+    suite : ['freedreno', 'radish'],
+  )
+  test('radish-kernel-info',
+    prog_python,
+    args : files('tests/radish_kernel_info_test.py'),
+    suite : ['freedreno', 'radish'],
+  )
   test('radish-validator-properties',
     prog_python,
     args : files('tests/radish_validator_property_test.py'),

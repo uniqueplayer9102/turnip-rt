@@ -202,6 +202,20 @@ rd_destroy_physical(struct vk_physical_device *base)
    vk_free(&base->instance->alloc, physical);
 }
 
+/* Core Vulkan fences, binary semaphores, and threaded queue submission need
+ * a usable binary sync type. Older downstream kernels may have DRM MSM but
+ * lack syncobj creation or wait support. Do not expose a physical device
+ * that would hit Mesa's missing-fence-type assertions on first use. */
+static bool
+rd_sync_type_usable(const struct vk_sync_type *type)
+{
+   const uint32_t required = VK_SYNC_FEATURE_BINARY | VK_SYNC_FEATURE_GPU_WAIT |
+      VK_SYNC_FEATURE_CPU_WAIT | VK_SYNC_FEATURE_CPU_RESET |
+      VK_SYNC_FEATURE_CPU_SIGNAL | VK_SYNC_FEATURE_WAIT_PENDING;
+   return type && (type->features & required) == required &&
+      type->init && type->finish && type->signal && type->reset && type->wait_many;
+}
+
 static VkResult
 rd_try_create_physical(struct vk_instance *instance, drmDevicePtr drm,
                        struct vk_physical_device **out)
@@ -384,6 +398,12 @@ rd_try_create_physical(struct vk_instance *instance, drmDevicePtr drm,
    if (physical->has_cached_memory)
       properties.nonCoherentAtomSize = MAX2(properties.nonCoherentAtomSize, cache_granularity);
    physical->sync_type = vk_drm_syncobj_get_type(render_fd);
+   if (!rd_sync_type_usable(&physical->sync_type)) {
+      vk_free(&instance->alloc, physical);
+      fd_device_del(fd);
+      close(render_fd);
+      return VK_ERROR_INCOMPATIBLE_DRIVER;
+   }
    const bool sync_file = physical->sync_type.import_sync_file &&
                           physical->sync_type.export_sync_file;
    const uint32_t timeline_sync_features = VK_SYNC_FEATURE_TIMELINE |
