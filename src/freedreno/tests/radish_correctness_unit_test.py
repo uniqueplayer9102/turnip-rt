@@ -126,6 +126,7 @@ def main():
     assert 'rd_device_extensions_for_wsi(&extensions, rd_graphics_enabled(), timeline);' in instance
     assert '.EXT_private_data = true' in instance
     assert '.privateData = true' in instance
+    assert '.EXT_memory_priority = true' in instance and '.memoryPriority = true' in instance
     physical_init = extract(instance, 'rd_try_create_physical')
     assert physical_init.index('rd_sync_type_usable(&physical->sync_type)') < physical_init.index('vk_physical_device_init(')
     assert 'return VK_ERROR_INCOMPATIBLE_DRIVER;' in physical_init

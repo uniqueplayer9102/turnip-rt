@@ -12,6 +12,8 @@ rd_AllocateMemory(VkDevice handle, const VkMemoryAllocateInfo *info,
    struct rd_physical_device *physical =
       container_of(device->vk.physical, struct rd_physical_device, vk);
    *out = VK_NULL_HANDLE;
+   /* VK_EXT_memory_priority is advisory. All allocations use the same
+    * effective priority: this backend cannot change kernel eviction policy. */
    const VkMemoryAllocateFlagsInfo *flags =
       vk_find_struct_const(info->pNext, MEMORY_ALLOCATE_FLAGS_INFO);
    const VkImportMemoryFdInfoKHR *fd_info =

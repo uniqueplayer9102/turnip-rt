@@ -341,8 +341,12 @@ KHR_map_memory2                  KHR_shader_non_semantic_info
 KHR_shader_expect_assume         EXT_subgroup_size_control
 KHR_swapchain_maintenance1       EXT_swapchain_maintenance1
 KHR_calibrated_timestamps        GOOGLE_display_timing
-EXT_multi_draw
+EXT_multi_draw                   EXT_private_data
+EXT_memory_priority
 ```
+
+`EXT_memory_priority` accepts allocation hints, but all priorities currently
+have the same effect; it does not change kernel eviction or residency policy.
 
 `KHR_external_semaphore[_fd]` is only advertised when the render node supports
 sync file import and export. `KHR_timeline_semaphore` is advertised when the

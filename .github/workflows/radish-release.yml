@@ -35,7 +35,7 @@ jobs:
           echo "$RUNNER_TEMP/radish-venv/bin" >> "$GITHUB_PATH"
       - name: Configure
         run: |
-          meson setup build --buildtype=release -Dvulkan-drivers=radish -Dgallium-drivers= \
+          meson setup build --buildtype=debugoptimized -Dvulkan-drivers=radish -Dgallium-drivers= \
             -Dplatforms=wayland -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
             -Dopengl=false -Dglx=disabled -Dglvnd=disabled -Dllvm=disabled \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled

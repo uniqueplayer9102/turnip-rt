@@ -37,7 +37,8 @@ both architecture jobs pass, attaches archives and SHA-256 files to that
 release. It does not create or publish a GitHub Release on its own. Existing
 assets with the same names are not overwritten automatically.
 
-Both builds run on Ubuntu 24.04 using glibc and dynamically linked system
+Both builds use the debugoptimized configuration so that the host gate retains
+assertions, and run on Ubuntu 24.04 using glibc and dynamically linked system
 libraries. In particular, the aarch64 artifact is **not** an Android, KGSL,
 or postmarketOS/musl build and is not guaranteed to run on a given device.
 Neither host testing nor the release workflow validates GPU execution. Each
@@ -177,7 +178,7 @@ python3 src/freedreno/tests/radish_enablement_test.py --device --icd-json /path/
 
 Device mode checks feature advertisement/enabling, unsupported-feature rejection,
 legacy and map/unmap2 unaligned offsets, sentinel preservation, external-buffer
-capabilities, ignored sampler fields, push-constant stage masks, private-data slot
+capabilities, ignored sampler fields, push-constant stage masks, memory-priority hints, private-data slot
 round trips, subgroup membership/election/full-subgroup execution and
 expect/assume with nonsemantic instructions. Cold and imported-cache
 pipelines must produce the same guarded readbacks; importing cache data does not
