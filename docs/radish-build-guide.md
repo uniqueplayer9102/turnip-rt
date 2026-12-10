@@ -28,6 +28,32 @@ to select a different build. The GitHub Actions Radish host workflow runs the
 same gate in normal and UBSan-instrumented driver builds; it does not provide
 A506 hardware coverage.
 
+## Kernel backend inventory (including Vince 4.19 forks)
+
+Run the read-only inventory on the target before building or staging an ICD:
+
+```sh
+python3 build-support/radish-kernel-info.py
+```
+
+It reports the kernel release, render-node paths, sysfs driver/module hints,
+node permissions, and the presence of `/dev/kgsl-3d0`. It does not open GPU
+nodes or issue ioctls. A render node, a kernel version, or a driver name alone
+does not prove that the GPU is Adreno 506, that required DRM syncobj operations
+work, or that Radish can submit work. The process running Vulkan needs access to
+the render node. Check permissions in the same user/session, and avoid changing
+permissions or flashing a kernel just to run this inventory.
+
+Radish currently enumerates **DRM** devices and accepts the `msm` DRM driver;
+its backend does not use `/dev/kgsl-3d0`. A KGSL-only Android kernel therefore
+needs a separate backend, not a kernel-version check or a KGSL device symlink.
+Some Vince 4.19 trees include both DRM MSM and KGSL source directories (for
+example [imren0x/msm-4.19 at 62b3324](https://github.com/imren0x/msm-4.19/tree/62b3324dfa9536cff7519b50d70d7c3aa9e2d16c/drivers/gpu));
+source presence does not establish which driver is configured or bound on a
+specific device. No compatibility with that fork is asserted. If reporting an
+issue, include the inventory output, exact kernel source revision/configuration,
+ICD build, and the device-side probe results. Review output before sharing it.
+
 ## 1. Host build (Linux)
 
 Prerequisites: `meson`, `ninja`, `cc`/`c++`, `bison`, `flex`, Python 3, and the
