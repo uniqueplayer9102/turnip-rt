@@ -2,6 +2,7 @@ name: Radish release builds
 
 on:
   workflow_dispatch:
+  pull_request:
   release:
     types: [published]
 
@@ -54,6 +55,9 @@ jobs:
             --manifest "$manifest" --license LICENSE --output artifacts \
             --arch "$RADISH_ARCH" --commit "$RADISH_COMMIT"
           (cd artifacts && sha256sum -c ./*.sha256)
+          mkdir unpacked
+          tar -xzf "artifacts/radish-linux-${RADISH_ARCH}.tar.gz" -C unpacked
+          python3 src/freedreno/tests/radish_enablement_test.py --icd "$PWD/unpacked/libvulkan_radish.so"
       - uses: actions/upload-artifact@v4
         with:
           name: radish-linux-${{ matrix.arch }}

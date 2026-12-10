@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Package a built Radish ICD and manifest as a relocatable Linux archive."""
 import argparse
+import gzip
 import hashlib
 import io
 import json
+import struct
 from pathlib import Path
 import tarfile
 
@@ -29,8 +31,15 @@ The manifest resolves ./libvulkan_radish.so relative to itself.
 def package(driver, manifest, output, arch, commit, license_path):
     if not driver.is_file() or not manifest.is_file() or not license_path.is_file():
         raise ValueError('driver, generated manifest and license must be regular files')
-    if not driver.stat().st_size:
-        raise ValueError('driver library must not be empty')
+    binary = driver.read_bytes()
+    # Reject mislabeled, truncated, non-ELF and non-shared-object inputs before
+    # creating any artifacts. This validates the header, not loadability.
+    if len(binary) < 64 or binary[:6] != b'\x7fELF\x02\x01':
+        raise ValueError('driver must be a 64-bit little-endian ELF file')
+    elf_type, machine = struct.unpack_from('<HH', binary, 16)
+    expected_machine = {'x86_64': 62, 'aarch64': 183}.get(arch)
+    if elf_type != 3 or expected_machine is None or machine != expected_machine:
+        raise ValueError('driver must be a shared object for the selected architecture')
     data = json.loads(manifest.read_text(encoding='utf-8'))
     if not isinstance(data, dict) or not isinstance(data.get('ICD'), dict):
         raise ValueError('invalid ICD manifest')
@@ -41,18 +50,22 @@ def package(driver, manifest, output, arch, commit, license_path):
     output.mkdir(parents=True, exist_ok=True)
     archive = output / archive_name
     files = {
-        'libvulkan_radish.so': driver.read_bytes(),
+        'libvulkan_radish.so': binary,
         'radish_icd.json': (json.dumps(data, indent=2, sort_keys=True) + '\n').encode(),
         'README.txt': README.format(arch=arch, commit=commit).encode(),
         'LICENSE': license_path.read_bytes(),
     }
-    with tarfile.open(archive, 'w:gz') as tar:
-        for name, contents in files.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(contents)
-            info.mode = 0o755 if name.endswith('.so') else 0o644
-            info.mtime = 0
-            tar.addfile(info, io.BytesIO(contents))
+    # Fix both gzip and tar timestamps so identical inputs produce identical
+    # archives; omit the output filename from the gzip header as well.
+    with archive.open('wb') as output_file:
+        with gzip.GzipFile(fileobj=output_file, mode='wb', filename='', mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode='w') as tar:
+                for name, contents in files.items():
+                    info = tarfile.TarInfo(name)
+                    info.size = len(contents)
+                    info.mode = 0o755 if name.endswith('.so') else 0o644
+                    info.mtime = 0
+                    tar.addfile(info, io.BytesIO(contents))
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (output / (archive_name + '.sha256')).write_text(f'{digest}  {archive_name}\n', encoding='ascii')
     return archive
