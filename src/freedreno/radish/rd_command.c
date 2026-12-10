@@ -407,12 +407,12 @@ rd_CmdPushConstants(VkCommandBuffer handle, VkPipelineLayout layout,
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(vk_pipeline_layout, pipeline_layout, layout);
-   /* Only compute, vertex, and fragment stages have Radish pipelines that
-    * can read push constants; never silently drop any other stage. */
-   const VkShaderStageFlags supported = VK_SHADER_STAGE_COMPUTE_BIT |
-      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-   if (!values || !size || ((offset | size) & 3) ||
-       (stages & ~supported) || !(stages & supported) ||
+   /* Layouts may name unavailable core graphics stages or use ALL and
+    * ALL_GRAPHICS. They still participate in layout coverage, but Radish has
+    * no shaders for tessellation or geometry, so those updates are ignored. */
+   const VkShaderStageFlags core = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
+   if (!values || !size || ((offset | size) & 3) || !stages ||
+       (stages != VK_SHADER_STAGE_ALL && (stages & ~core)) ||
        offset >= RD_MAX_PUSH_CONSTANTS_SIZE || size > RD_MAX_PUSH_CONSTANTS_SIZE - offset ||
        !rd_push_constants_covered(pipeline_layout, stages, offset, size)) {
       if (debug_get_bool_option("RADISH_DEBUG_ERRORS", false)) {
@@ -431,8 +431,7 @@ rd_CmdPushConstants(VkCommandBuffer handle, VkPipelineLayout layout,
    }
    if (stages & VK_SHADER_STAGE_COMPUTE_BIT)
       memcpy((uint8_t *)command->push + offset, values, size);
-   /* Validation has already reduced graphics stages to vertex and/or fragment. */
-   if (stages & VK_SHADER_STAGE_ALL_GRAPHICS)
+   if (stages & (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT))
       memcpy((uint8_t *)command->gfx_push + offset, values, size);
 }
 

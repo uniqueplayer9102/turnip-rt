@@ -130,7 +130,6 @@ rd_MapMemory2(VkDevice handle, const VkMemoryMapInfo *info, void **out)
    VK_FROM_HANDLE(rd_device, device, handle);
    VK_FROM_HANDLE(rd_memory, memory, info->memory);
    if (info->flags || memory->map || !info->size ||
-       (info->offset & (RD_MIN_MEMORY_MAP_ALIGNMENT - 1)) ||
        info->offset >= memory->vk.size ||
        (info->size != VK_WHOLE_SIZE && info->size > memory->vk.size - info->offset))
       return VK_ERROR_MEMORY_MAP_FAILED;

@@ -1147,12 +1147,29 @@ static void test_push_constants(void)
    assert(command.vk.error == VK_ERROR_FEATURE_NOT_PRESENT);
    assert(!command.push[0] && !command.gfx_push[0]);
 
+   /* Unavailable core stages may appear in a layout and are ignored; they
+    * must not disturb the vertex/fragment push bank. */
    command.vk.error = VK_SUCCESS;
    rd_CmdPushConstants(cmd, pipeline_layout,
                        VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_GEOMETRY_BIT,
                        0, 4, values);
-   assert(command.vk.error == VK_ERROR_FEATURE_NOT_PRESENT);
-   assert(!command.push[0] && !command.gfx_push[0]);
+   assert(command.vk.error == VK_SUCCESS);
+   assert(command.push[0] == 5 && !command.gfx_push[0]);
+
+   layout.push_range_count = 1;
+   layout.push_ranges[0] = (VkPushConstantRange) {
+      .stageFlags = VK_SHADER_STAGE_ALL_GRAPHICS, .offset = 0, .size = 4,
+   };
+   rd_CmdPushConstants(cmd, pipeline_layout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 4, values);
+   assert(command.vk.error == VK_SUCCESS && command.gfx_push[0] == 5);
+   layout.push_ranges[0].stageFlags = VK_SHADER_STAGE_ALL;
+   command.push[0] = command.gfx_push[0] = 0;
+   rd_CmdPushConstants(cmd, pipeline_layout, VK_SHADER_STAGE_ALL, 0, 4, values);
+   assert(command.vk.error == VK_SUCCESS && command.push[0] == 5 && command.gfx_push[0] == 5);
+   layout.push_ranges[0].stageFlags = VK_SHADER_STAGE_GEOMETRY_BIT;
+   command.gfx_push[0] = 17;
+   rd_CmdPushConstants(cmd, pipeline_layout, VK_SHADER_STAGE_GEOMETRY_BIT, 0, 4, values);
+   assert(command.vk.error == VK_SUCCESS && command.gfx_push[0] == 17);
 }
 
 static bool draw_descriptor_cache_option = true;

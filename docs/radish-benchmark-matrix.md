@@ -69,3 +69,27 @@ off: no profiling, GPU timing/calibration, tracing, submit/wait timing, submit
 diagnostics, debug, resource dumps, or GMEM dumps. Use application wall-clock
 and presentation timestamps for the final comparison; keep the discovery
 logs separate.
+
+## A506 feature validation checklist
+
+A host suite pass does not establish GPU behavior. For each device run, record
+commit, kernel, firmware, device, ICD path, enabled options, test command and
+result, including skips and GPU faults. Run with validation layers where available.
+Keep experimental paths disabled in production until their relevant tests pass.
+
+- Run the `radish_enablement_test.py --device` procedure in the build guide for
+  mapping (including an unaligned map offset), full subgroups and compute
+  readbacks. Exercise non-coherent cached images separately; the probe's buffer
+  uses an eligible host-visible memory type and does not validate cached buffers.
+- Run `radish_polygon_mode_probe.py` for line and point pixels in primary and
+  secondary command buffers, on both sysmem and GMEM paths (README has the command).
+- Run the FP16 subpass and push-constant probes above and test input attachments
+  in all advertised slots 16–19. The existing FP16 probe alone does not cover
+  every input slot or format.
+- Run Vulkan CTS robust-buffer-access and synchronization cases, plus shader
+  readback tests for vertex storage images. Track results by case; host-side
+  compiler tests do not prove out-of-bounds GPU behavior.
+- Before enabling cached buffers, add read/write/flush/invalidate round trips
+  and CPU/GPU synchronization tests using the cached memory type, including
+  suballocations and non-coherent atom boundaries. Until then buffers remain
+  restricted to the coherent type.

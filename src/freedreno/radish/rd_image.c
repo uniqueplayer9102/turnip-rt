@@ -1370,12 +1370,31 @@ rd_sampler_pnext_supported(const VkSamplerCreateInfo *info, bool ycbcr_enabled)
    return true;
 }
 
+/* Vulkan ignores compareOp when comparison is disabled and does not require
+ * a valid borderColor unless a coordinate uses CLAMP_TO_BORDER. Mesa's shared
+ * sampler initializer nevertheless decodes borderColor unconditionally, so
+ * sanitize the ignored fields before passing a copy to it. */
+static void
+rd_sampler_normalize_ignored(VkSamplerCreateInfo *info)
+{
+   if (!info->compareEnable)
+      info->compareOp = VK_COMPARE_OP_NEVER;
+   if (info->addressModeU != VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER &&
+       info->addressModeV != VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER &&
+       info->addressModeW != VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER &&
+       (unsigned)info->borderColor > VK_BORDER_COLOR_INT_OPAQUE_WHITE)
+      info->borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 rd_CreateSampler(VkDevice handle, const VkSamplerCreateInfo *info,
                   const VkAllocationCallbacks *allocator, VkSampler *out)
 {
    VK_FROM_HANDLE(rd_device, device, handle);
    *out = VK_NULL_HANDLE;
+   VkSamplerCreateInfo normalized = *info;
+   rd_sampler_normalize_ignored(&normalized);
+   info = &normalized;
    if (!rd_sampler_pnext_supported(info, device->vk.enabled_features.samplerYcbcrConversion))
       return VK_ERROR_FEATURE_NOT_PRESENT;
    const VkSamplerYcbcrConversionInfo *conversion_info =
@@ -1394,8 +1413,8 @@ rd_CreateSampler(VkDevice handle, const VkSamplerCreateInfo *info,
        info->addressModeU > VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE ||
        info->addressModeV > VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE ||
        info->addressModeW > VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE ||
-       info->borderColor > VK_BORDER_COLOR_INT_OPAQUE_WHITE ||
-       info->compareOp > VK_COMPARE_OP_ALWAYS || info->minLod > info->maxLod ||
+       (unsigned)info->borderColor > VK_BORDER_COLOR_INT_OPAQUE_WHITE ||
+       (unsigned)info->compareOp > VK_COMPARE_OP_ALWAYS || info->minLod > info->maxLod ||
        fabsf(info->mipLodBias) > 16.0f ||
        isnan(info->minLod) || isnan(info->maxLod) || !isfinite(info->mipLodBias)) {
       /* infinite LOD limits are fine: the descriptor clamps them */

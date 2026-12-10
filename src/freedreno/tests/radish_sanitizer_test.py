@@ -1,4 +1,4 @@
-"""Sanitize extracted Radish event, cache, resource, and attachment helpers."""
+"""Sanitize extracted Radish event, query, external-buffer, sampler, cache, resource, and attachment helpers."""
 import argparse
 import os
 from pathlib import Path
@@ -22,6 +22,9 @@ def main():
     graphics = (driver / 'rd_graphics.c').read_text()
     helpers = (driver / 'rd_graphics_helpers.h').read_text()
     resources = (driver / 'rd_resources.c').read_text()
+    query = (driver / 'rd_query.c').read_text()
+    instance = (driver / 'rd_instance.c').read_text()
+    image = (driver / 'rd_image.c').read_text()
     environment = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:halt_on_error=1',
                        UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     flags = ['-O1', '-g', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
@@ -44,8 +47,20 @@ def main():
         (directory / 'storage_descriptor_under_test.h').write_text(
             extract(resources, 'rd_storage_shader_format_supported') +
             extract(resources, 'rd_descriptor_ready'))
+        (directory / 'query_results_under_test.h').write_text(''.join(
+            extract(query, name) for name in ('rd_query_range', 'rd_query_layout',
+                                               'rd_query_wait', 'rd_query_store', 'rd_query_results')))
+        (directory / 'external_buffer_under_test.h').write_text(
+            extract(instance, 'rd_GetPhysicalDeviceExternalBufferProperties'))
+        (directory / 'sampler_create_under_test.h').write_text(
+            extract(image, 'rd_sampler_pnext_supported') +
+            extract(image, 'rd_sampler_normalize_ignored') +
+            extract(image.replace('VKAPI_ATTR VkResult VKAPI_CALL', 'VkResult'), 'rd_CreateSampler'))
         for compiler, source, standard in (
             (args.cc, 'radish_event_wait_test.c', '-std=gnu11'),
+            (args.cc, 'radish_query_results_test.c', '-std=gnu11'),
+            (args.cc, 'radish_external_buffer_test.c', '-std=gnu11'),
+            (args.cc, 'radish_sampler_create_test.c', '-std=gnu11'),
             (args.cxx, 'radish_cache_metadata_test.cpp', '-std=c++17'),
             (args.cc, 'radish_attachment_none_test.c', '-std=gnu11'),
             (args.cc, 'radish_audit_resources_test.c', '-std=gnu11'),
@@ -64,7 +79,7 @@ def main():
                    ('AddressSanitizer', 'LeakSanitizer', 'UndefinedBehaviorSanitizer', 'runtime error:')):
                 raise RuntimeError(f'{source}: sanitizer diagnostic despite successful exit')
             print(f'SANITIZER PASS: {source}')
-    print('Sanitized event, cache, resource-preflight, attachment-NONE, and '
+    print('Sanitized event, query, external-buffer, sampler, cache, resource-preflight, attachment-NONE, and '
           'storage-descriptor checks; not a whole-driver or GPU sanitizer run.')
 
 
