@@ -105,7 +105,7 @@ Use `python3 src/freedreno/tests/radish_correctness_unit_test.py --source-only`
 for the complete source assertion and mock-generation pass. It returns before
 all compiler/test-binary invocations and retains its temporary files for review.
 
-Focused sanitizer checks run actual event-hoisting, query-result, external-buffer,
+Focused sanitizer checks run actual event-hoisting, query-result, mapping, external-buffer,
 sampler creation, cache-metadata, attachment-`NONE`, resource-preflight, and
 storage-descriptor helpers:
 

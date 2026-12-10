@@ -25,6 +25,7 @@ def main():
     query = (driver / 'rd_query.c').read_text()
     instance = (driver / 'rd_instance.c').read_text()
     image = (driver / 'rd_image.c').read_text()
+    memory = (driver / 'rd_memory.c').read_text()
     environment = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:halt_on_error=1',
                        UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     flags = ['-O1', '-g', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
@@ -50,6 +51,10 @@ def main():
         (directory / 'query_results_under_test.h').write_text(''.join(
             extract(query, name) for name in ('rd_query_range', 'rd_query_layout',
                                                'rd_query_wait', 'rd_query_store', 'rd_query_results')))
+        (directory / 'mapping_under_test.h').write_text(''.join(
+            extract(memory.replace('VKAPI_ATTR VkResult VKAPI_CALL', 'VkResult'), name)
+            for name in ('rd_MapMemory2', 'rd_UnmapMemory2', 'rd_mapped_range_size',
+                         'rd_FlushMappedMemoryRanges', 'rd_InvalidateMappedMemoryRanges')))
         (directory / 'external_buffer_under_test.h').write_text(
             extract(instance, 'rd_GetPhysicalDeviceExternalBufferProperties'))
         (directory / 'sampler_create_under_test.h').write_text(
@@ -59,6 +64,7 @@ def main():
         for compiler, source, standard in (
             (args.cc, 'radish_event_wait_test.c', '-std=gnu11'),
             (args.cc, 'radish_query_results_test.c', '-std=gnu11'),
+            (args.cc, 'radish_map_memory2_test.c', '-std=gnu11'),
             (args.cc, 'radish_external_buffer_test.c', '-std=gnu11'),
             (args.cc, 'radish_sampler_create_test.c', '-std=gnu11'),
             (args.cxx, 'radish_cache_metadata_test.cpp', '-std=c++17'),
@@ -66,7 +72,8 @@ def main():
             (args.cc, 'radish_audit_resources_test.c', '-std=gnu11'),
             (args.cc, 'radish_storage_descriptor_test.c', '-std=gnu11')):
             binary = directory / Path(source).stem
-            subprocess.run([*shlex.split(compiler), standard, *flags,
+            extra = ['-Wno-unused-parameter'] if source == 'radish_map_memory2_test.c' else []
+            subprocess.run([*shlex.split(compiler), standard, *flags, *extra,
                             '-I', str(directory), '-I', str(include),
                             str(tests / source), '-o', str(binary)], check=True, timeout=30)
             result = subprocess.run([str(binary)], env=environment, text=True,
@@ -79,7 +86,7 @@ def main():
                    ('AddressSanitizer', 'LeakSanitizer', 'UndefinedBehaviorSanitizer', 'runtime error:')):
                 raise RuntimeError(f'{source}: sanitizer diagnostic despite successful exit')
             print(f'SANITIZER PASS: {source}')
-    print('Sanitized event, query, external-buffer, sampler, cache, resource-preflight, attachment-NONE, and '
+    print('Sanitized event, query, mapping, external-buffer, sampler, cache, resource-preflight, attachment-NONE, and '
           'storage-descriptor checks; not a whole-driver or GPU sanitizer run.')
 
 
