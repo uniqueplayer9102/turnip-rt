@@ -1372,7 +1372,8 @@ struct rd_image_transfer {
    uint32_t rows, slices, lane_step, texel_size;
    uint8_t clear[16];
 };
-#define vk_format_is_compressed(f) (0)
+#define vk_format_is_compressed(f) ((f) == VK_FORMAT_BC1_RGB_UNORM_BLOCK)
+#define vk_format_get_blocksize(f) ((f) == VK_FORMAT_BC1_RGB_UNORM_BLOCK ? 8 : 3)
 #define vk_format_is_depth_or_stencil(f) (0)
 #include "copy_side_under_test.h"
 #include "image_clear_under_test.h"
@@ -1409,6 +1410,10 @@ static void test_copy_side(void)
 
    image.native_layout.tile_mode = 1;
    assert(!rd_image_copy_side(&transfer, true, &mem, &offset, &size));
+   assert(!rd_buffer_image_offset_aligned(VK_FORMAT_R8G8B8_UNORM, 3));
+   assert(rd_buffer_image_offset_aligned(VK_FORMAT_R8G8B8_UNORM, 4));
+   assert(!rd_buffer_image_offset_aligned(VK_FORMAT_BC1_RGB_UNORM_BLOCK, 4));
+   assert(rd_buffer_image_offset_aligned(VK_FORMAT_BC1_RGB_UNORM_BLOCK, 8));
 }
 
 static void test_transfer_bounds(void)

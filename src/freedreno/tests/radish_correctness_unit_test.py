@@ -116,6 +116,7 @@ def main():
     for image_info2 in (blit_image2, resolve_image2):
         assert image_info2.index('if (!info)') < image_info2.index('info->srcImage')
         assert '(info->regionCount && !info->pRegions)' in image_info2
+    assert 'rd_buffer_image_offset_aligned(format, region->bufferOffset)' in buffer_image
     assert transfer.count('dst->vk.usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT') >= 2
     assert 'rd_transfer_range(command, dst, offset, size) || !size' in extract(transfer, 'rd_CmdFillBuffer')
     vk_runtime = driver.parent.parent / 'vulkan' / 'runtime'
@@ -690,15 +691,18 @@ def main():
                                                'rd_submit_diag_end_commands')))
         (directory / 'copy_side_under_test.h').write_text(''.join(
             extract(image_src, name) for name in ('rd_image_transfer_bounds', 'rd_image_transfer_memory',
-                                                  'rd_image_copy_side', 'rd_image_copy_bos')))
+                                                  'rd_image_copy_side', 'rd_image_copy_bos',
+                                                  'rd_buffer_image_offset_aligned')))
         (directory / 'image_clear_under_test.h').write_text(extract(image_src, 'rd_image_clear_cpu'))
         assert_mock_members(extract(image_src, 'rd_image_clear_cpu'),
                             (tests / 'radish_correctness_unit_test.c').read_text(),
                             'rd_image_transfer', 'transfer')
         (directory / 'stencil_copy_under_test.h').write_text(
             extract(image_src, 'rd_image_transfer_bounds') +
+            extract(image_src, 'rd_image_copy_cpu') +
             extract(image_src, 'rd_execute_image_transfer'))
         assert_mock_members(extract(image_src, 'rd_image_transfer_bounds') +
+                            extract(image_src, 'rd_image_copy_cpu') +
                             extract(image_src, 'rd_execute_image_transfer'),
                             (tests / 'radish_stencil_copy_test.c').read_text(),
                             'rd_image_transfer', 'transfer')
