@@ -1534,6 +1534,8 @@ rd_CmdCopyImage(VkCommandBuffer handle, VkImage src_handle, VkImageLayout src_la
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_image, src, src_handle);
    VK_FROM_HANDLE(rd_image, dst, dst_handle);
+   if (!rd_image_command_valid(command, !count || regions))
+      return;
    bool ycbcr = src && dst && (rd_ycbcr_format_supported(src->vk.format) || rd_ycbcr_format_supported(dst->vk.format));
    if (!rd_image_command_valid(command, src && dst && (ycbcr || src->texel_size == dst->texel_size) &&
        src->vk.samples == dst->vk.samples &&
@@ -1601,6 +1603,10 @@ VKAPI_ATTR void VKAPI_CALL
 rd_CmdCopyImage2(VkCommandBuffer handle, const VkCopyImageInfo2 *info)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!info || (info->regionCount && !info->pRegions)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    for (uint32_t i = 0; i < info->regionCount; i++) {
       const VkImageCopy2 *region = &info->pRegions[i];
       VkImageCopy copy = {
@@ -1622,6 +1628,8 @@ rd_record_buffer_image(struct rd_command_buffer *command, struct rd_buffer *buff
                        struct rd_image *image, VkImageLayout layout, bool to_image,
                        uint32_t count, const VkBufferImageCopy *regions)
 {
+   if (!rd_image_command_valid(command, !count || regions))
+      return;
    if (!rd_image_command_valid(command, buffer && image && image->vk.samples == VK_SAMPLE_COUNT_1_BIT &&
        (buffer->vk.usage & (to_image ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : VK_BUFFER_USAGE_TRANSFER_DST_BIT)) &&
        (image->vk.usage & (to_image ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) &&
@@ -1734,6 +1742,10 @@ VKAPI_ATTR void VKAPI_CALL
 rd_CmdCopyBufferToImage2(VkCommandBuffer handle, const VkCopyBufferToImageInfo2 *info)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!info || (info->regionCount && !info->pRegions)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    for (uint32_t i = 0; i < info->regionCount; i++) {
       const VkBufferImageCopy2 *region = &info->pRegions[i];
       VkBufferImageCopy copy = {
@@ -1755,6 +1767,10 @@ VKAPI_ATTR void VKAPI_CALL
 rd_CmdCopyImageToBuffer2(VkCommandBuffer handle, const VkCopyImageToBufferInfo2 *info)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!info || (info->regionCount && !info->pRegions)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    for (uint32_t i = 0; i < info->regionCount; i++) {
       const VkBufferImageCopy2 *region = &info->pRegions[i];
       VkBufferImageCopy copy = {
@@ -1778,7 +1794,8 @@ rd_CmdClearColorImage(VkCommandBuffer handle, VkImage image_handle, VkImageLayou
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_image, image, image_handle);
-   if (!rd_image_command_valid(command, image && !vk_format_is_depth_or_stencil(image->vk.format) &&
+   if (!rd_image_command_valid(command, color && (!count || ranges) && image &&
+       !vk_format_is_depth_or_stencil(image->vk.format) &&
        !rd_ycbcr_format_supported(image->vk.format) &&
        !vk_format_is_compressed(image->vk.format) &&
        (image->vk.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&

@@ -1,4 +1,5 @@
 #include "rd_private.h"
+#include "util/cache_ops.h"
 #include "util/u_math.h"
 #include <stdint.h>
 #include <string.h>
@@ -143,6 +144,17 @@ rd_query_store(uint8_t *dst, uint64_t value, bool wide)
       uint32_t low = (uint32_t)value;
       memcpy(dst, &low, sizeof(low));
    }
+}
+
+static void
+rd_query_copy_cache(bool cached, void *data, size_t size, bool flush)
+{
+   if (!cached || !size)
+      return;
+   if (flush)
+      util_flush_range(data, size);
+   else
+      util_flush_inval_range(data, size);
 }
 
 static VkResult
@@ -387,8 +399,10 @@ rd_execute_query(struct rd_device *device, enum rd_command_type type,
       uint8_t *map = fd_bo_map(dst->memory->bo);
       if (!map)
          return VK_ERROR_MEMORY_MAP_FAILED;
+      uint8_t *result_data = map + dst->offset + command->offset;
       VkResult result = rd_query_results(device, pool, command->first, command->count,
-         bytes, map + dst->offset + command->offset, command->stride, command->flags);
+         bytes, result_data, command->stride, command->flags);
+      rd_query_copy_cache(dst->memory->cached, result_data, bytes, true);
       __sync_synchronize();
       return result == VK_NOT_READY ? VK_SUCCESS : result;
    }

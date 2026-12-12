@@ -10,7 +10,10 @@ BUILD=${RADISH_BUILD:-}
 if [ -z "$BUILD" ]; then
   BUILD="$ROOT/build"
   if [ ! -f "$BUILD/meson-info/meson-info.json" ]; then
-    meson setup "$BUILD" -Dvulkan-drivers=radish -Dplatforms=wayland
+    meson setup "$BUILD" -Dvulkan-drivers=radish -Dgallium-drivers= \
+      -Dplatforms=wayland -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
+      -Dopengl=false -Dglx=disabled -Dglvnd=disabled -Dllvm=disabled \
+      -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled
   fi
 fi
 echo "== build ($BUILD)"

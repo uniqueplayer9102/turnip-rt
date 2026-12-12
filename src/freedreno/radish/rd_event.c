@@ -120,6 +120,16 @@ rd_CmdWaitEvents2(VkCommandBuffer handle, uint32_t count,
                   const VkEvent *events, const VkDependencyInfo *infos)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (count && (!events || !infos)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
+   for (uint32_t i = 0; i < count; i++) {
+      if (!events[i] || !rd_dependency_info_valid(&infos[i])) {
+         rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+         return;
+      }
+   }
    /* An inherited render has no local start at which to insert the waits. */
    if (command->render_continue) {
       rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);

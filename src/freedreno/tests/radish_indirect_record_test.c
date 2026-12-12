@@ -61,6 +61,13 @@ int main(void)
    assert(!command.vk.error && command.count == 1);
    assert(command.draw.indexed && command.draw.indirect == &buffer &&
           command.draw.indirect_offset == 4);
-   puts("INDIRECT_RECORD PASS: zero-count indexed draws need no index buffer; range checks remain");
+
+   command.vk.error = 0;
+   command.count = 0;
+   command.index_buffer = false;
+   buffer.vk.size = (VkDeviceSize)(4097 * sizeof(VkDrawIndirectCommand));
+   rd_record_indirect(handle, arguments, 0, 4097, sizeof(VkDrawIndirectCommand), false);
+   assert(command.vk.error == VK_ERROR_UNKNOWN && !command.count);
+   puts("INDIRECT_RECORD PASS: count limits, zero-count indexed draws and range checks");
    return 0;
 }

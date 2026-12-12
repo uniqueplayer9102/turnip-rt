@@ -50,16 +50,16 @@ int main(void)
       struct fd_ringbuffer ring = {0};
       stage.buffer_descriptors[i] = 63 - i;
        variant.image_mapping.tex_to_image[0] = UAV_SSBO | i;
-       assert(rd_stage_resources_ready(&stage, descriptors));
-      rd_emit_stage_textures(&device, &ring, SB4_VS_TEX, &stage, descriptors, UINT32_MAX);
+       assert(rd_stage_resources_ready(&stage, &variant, descriptors));
+      rd_emit_stage_textures(&device, &ring, SB4_VS_TEX, &stage, &variant, descriptors, UINT32_MAX);
       assert(ring.emitted == 1 && ring.slot == 16 && ring.descriptor == 64 - i);
    }
    for (unsigned i = 0; i < 16; i++) {
       struct fd_ringbuffer ring = {0};
       stage.image_descriptors[i] = 32 + i;
        variant.image_mapping.tex_to_image[0] = i;
-       assert(rd_stage_resources_ready(&stage, descriptors));
-      rd_emit_stage_textures(&device, &ring, SB4_VS_TEX, &stage, descriptors, UINT32_MAX);
+       assert(rd_stage_resources_ready(&stage, &variant, descriptors));
+      rd_emit_stage_textures(&device, &ring, SB4_VS_TEX, &stage, &variant, descriptors, UINT32_MAX);
       assert(ring.emitted == 1 && ring.descriptor == 33 + i);
    }
    /* Entry count alone is not enough: reject out-of-range and wrapping
@@ -68,11 +68,11 @@ int main(void)
    variant.image_mapping.tex_base = 31;
    variant.image_mapping.tex_to_image[0] = UAV_SSBO;
    variant.image_mapping.tex_to_image[1] = UAV_SSBO;
-   assert(!rd_stage_resources_ready(&stage, descriptors));
+   assert(!rd_stage_resources_ready(&stage, &variant, descriptors));
    variant.image_mapping.num_tex = 1;
-   assert(rd_stage_resources_ready(&stage, descriptors));
+   assert(rd_stage_resources_ready(&stage, &variant, descriptors));
    variant.image_mapping.tex_base = UINT32_MAX;
-   assert(!rd_stage_resources_ready(&stage, descriptors));
+   assert(!rd_stage_resources_ready(&stage, &variant, descriptors));
    variant.image_mapping.tex_base = 16;
     uint32_t slot;
     stage.buffer_count = 20;
@@ -80,19 +80,30 @@ int main(void)
     assert(!rd_mapping_descriptor(&stage, UAV_SSBO | 127, &slot));
     assert(!rd_mapping_descriptor(&stage, 16, &slot));
     variant.image_mapping.tex_to_image[0] = UAV_SSBO | 20;
-    assert(!rd_stage_resources_ready(&stage, descriptors));
+    assert(!rd_stage_resources_ready(&stage, &variant, descriptors));
     struct fd_ringbuffer ring = {0};
-    rd_emit_stage_textures(&device, &ring, SB4_VS_TEX, &stage, descriptors, UINT32_MAX);
+    rd_emit_stage_textures(&device, &ring, SB4_VS_TEX, &stage, &variant, descriptors, UINT32_MAX);
     assert(!ring.emitted);
     variant.image_mapping.tex_to_image[0] = UAV_SSBO;
     descriptors[stage.buffer_descriptors[0]].id = 0;
-    assert(!rd_stage_resources_ready(&stage, descriptors));
+    assert(!rd_stage_resources_ready(&stage, &variant, descriptors));
     variant.image_mapping.num_tex = 0;
     stage.resource_usage.texture_count = 1;
     stage.resource_usage.textures = 1;
     descriptors[0].id = 0;
-    assert(!rd_stage_resources_ready(&stage, descriptors));
+    assert(!rd_stage_resources_ready(&stage, &variant, descriptors));
     descriptors[0].id = 1;
-    assert(rd_stage_resources_ready(&stage, descriptors));
+    assert(rd_stage_resources_ready(&stage, &variant, descriptors));
+    /* Binning preflight must use the selected variant, not stage.variant. */
+    struct ir3_shader_variant binning = {0};
+    variant.image_mapping.num_tex = 1;
+    variant.image_mapping.tex_to_image[0] = UAV_SSBO | 127;
+    assert(!rd_stage_resources_ready(&stage, &variant, descriptors));
+    assert(rd_stage_resources_ready(&stage, &binning, descriptors));
+    variant.image_mapping.num_tex = 0;
+    binning.image_mapping.num_tex = 1;
+    binning.image_mapping.tex_to_image[0] = UAV_SSBO | 127;
+    assert(rd_stage_resources_ready(&stage, &variant, descriptors));
+    assert(!rd_stage_resources_ready(&stage, &binning, descriptors));
     return 0;
 }

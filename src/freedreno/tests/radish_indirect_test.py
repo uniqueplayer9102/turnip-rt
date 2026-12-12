@@ -10,16 +10,16 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(
         description=('Compile a focused Vulkan indirect-dispatch correctness probe, '
-                     'then run four separate on-device Radish processes: native '
-                     'indirect off/on crossed with async queue synchronization off/on.'),
+                     'then run six separate on-device Radish processes: native '
+                     'indirect off/on/default crossed with async queue synchronization off/on.'),
         epilog=('Host: python3 src/freedreno/tests/radish_indirect_test.py --compile-only\n'
                 'Device: VK_DRIVER_FILES=/path/radish_icd.aarch64.json '
                 'VK_ICD_FILENAMES=/path/radish_icd.aarch64.json '
                 'python3 src/freedreno/tests/radish_indirect_test.py\n'
-                'Each process checks 24 tiny GPU-produced indirect grids, including '
+                'Each process checks 24 GPU-produced indirect grids, including '
                 'a workgroup-barrier consumer that must use CPU fallback. Runtime '
                 'rejects non-Radish devices and requires driver diagnostics proving '
-                'native selection for the barrier-free consumer when enabled.'),
+                'native selection for the barrier-free consumer in on/default modes.'),
         formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'),
                         help='C compiler command (default: CC or cc)')
@@ -74,15 +74,17 @@ def main():
             print('Compile-only: no Vulkan device selected and no GPU execution performed.', flush=True)
             return
         environment = dict(os.environ, RADISH_PROFILE='0', RADISH_NATIVE_INDIRECT_DEBUG='1')
+        environment.pop('RADISH_NATIVE_INDIRECT', None)
         environment.pop('RADISH_TRACE', None)
         if args.icd:
             icd = str(args.icd.resolve())
             environment.update(VK_DRIVER_FILES=icd, VK_ICD_FILENAMES=icd)
-        for native in (0, 1):
+        for native_mode in ('0', '1', 'default'):
             for asynchronous in (0, 1):
-                env = dict(environment, RADISH_NATIVE_INDIRECT=str(native),
-                           RADISH_ASYNC_QUEUE_SYNC=str(asynchronous))
-                label = f'native={native} async={asynchronous}'
+                env = dict(environment, RADISH_ASYNC_QUEUE_SYNC=str(asynchronous))
+                if native_mode != 'default':
+                    env['RADISH_NATIVE_INDIRECT'] = native_mode
+                label = f'native={native_mode} async={asynchronous}'
                 print(f'RADISH_INDIRECT_RUN {label}', flush=True)
                 result = subprocess.run([str(binary), *shaders], env=env, text=True,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -96,11 +98,12 @@ def main():
                     raise RuntimeError(f'{label}: missing Radish GPU readback completion')
                 paths = [line.split()[1] for line in result.stderr.splitlines()
                          if line.startswith('RADISH_INDIRECT path=')]
-                expected_paths = ['path=native' if native else 'path=cpu'] * 12 + ['path=cpu'] * 12
+                use_native = native_mode == '1'
+                expected_paths = ['path=native' if use_native else 'path=cpu'] * 12 + ['path=cpu'] * 12
                 if paths != expected_paths:
                     raise RuntimeError(f'{label}: expected native/fallback selection {expected_paths}, got {paths}')
                 print(f'RADISH_INDIRECT_RUN {label} GPU readback PASS', flush=True)
-        print('RADISH_INDIRECT PASS: four Radish runtime processes, 96 verified dispatches', flush=True)
+        print('RADISH_INDIRECT PASS: six Radish runtime processes, 144 verified dispatches', flush=True)
 
 
 if __name__ == '__main__':

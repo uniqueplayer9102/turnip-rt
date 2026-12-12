@@ -7,6 +7,7 @@
 #define VKAPI_ATTR
 #define VKAPI_CALL
 #define VK_ERROR_UNKNOWN 1
+#define RD_MAX_MULTI_DRAW_COUNT 4096
 #define VK_FROM_HANDLE(type, name, handle) struct type *name = handle
 typedef struct rd_command_buffer *VkCommandBuffer;
 typedef struct { uint32_t firstVertex, vertexCount; } VkMultiDrawInfoEXT;
@@ -78,7 +79,7 @@ int main(void)
       assert(command.draws[1].instance_count == 2 && command.draws[1].first_instance == 7);
       reset(arena);
       VkMultiDrawInfoEXT repeated = { 8, 3 };
-      rd_CmdDrawMultiEXT(&command, 1, &repeated, 1, 0, 0);
+      rd_CmdDrawMultiEXT(&command, 1, &repeated, 1, 0, sizeof(repeated));
       assert(command.count == 1 && command.draws[0].first_vertex == 8);
       reset(arena);
       VkMultiDrawIndexedInfoEXT indices[] = { { 0, 0, 90 }, { 4, 3, -2 }, { 9, 6, 5 } };
@@ -94,6 +95,19 @@ int main(void)
       rd_CmdDrawMultiIndexedEXT(&command, 2, (const void *)compact, 1, 0, 12, &offset);
       assert(command.count == 2 && command.draws[1].vertex_offset == -4);
       assert(command.draws[1].first_index == 6);
+      reset(arena);
+      rd_CmdDrawMultiEXT(&command, 2, &vertices[0].info, 1, 0, 4);
+      assert(command.vk == VK_ERROR_UNKNOWN && !command.count && !command.snapshots);
+      reset(arena);
+      rd_CmdDrawMultiEXT(&command, 2, &vertices[0].info, 1, 0, 9);
+      assert(command.vk == VK_ERROR_UNKNOWN && !command.count && !command.snapshots);
+      reset(arena);
+      rd_CmdDrawMultiEXT(&command, RD_MAX_MULTI_DRAW_COUNT + 1, &vertices[0].info,
+                         1, 0, sizeof(vertices[0]));
+      assert(command.vk == VK_ERROR_UNKNOWN && !command.count && !command.snapshots);
+      reset(arena);
+      rd_CmdDrawMultiIndexedEXT(&command, 2, indices, 1, 0, 8, NULL);
+      assert(command.vk == VK_ERROR_UNKNOWN && !command.count && !command.snapshots);
       reset(arena);
       rd_CmdDrawMultiEXT(&command, 0, NULL, 1, 0, 0);
       rd_CmdDrawMultiIndexedEXT(&command, 2, NULL, 0, 0, 0, NULL);

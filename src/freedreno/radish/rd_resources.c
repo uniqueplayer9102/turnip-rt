@@ -780,7 +780,9 @@ rd_mapping_descriptor(const struct rd_pipeline *stage, uint32_t resource, uint32
  * texture slot referring to the preceding draw. Descriptor snapshots remain
  * immutable during submit; do not assume a hardware null descriptor encoding. */
 bool
-rd_stage_resources_ready(const struct rd_pipeline *stage, const struct rd_descriptor *descriptors)
+rd_stage_resources_ready(const struct rd_pipeline *stage,
+                         const struct ir3_shader_variant *v,
+                         const struct rd_descriptor *descriptors)
 {
    struct rd_resource resource;
    const struct rd_nir_resource_usage *usage = &stage->resource_usage;
@@ -802,7 +804,7 @@ rd_stage_resources_ready(const struct rd_pipeline *stage, const struct rd_descri
           !rd_make_resource(&descriptors[stage->image_descriptors[i]], &resource, 0))
          return false;
    }
-   const struct ir3_ibo_mapping *mapping = &stage->variant->image_mapping;
+   const struct ir3_ibo_mapping *mapping = &v->image_mapping;
    /* Match variant_resources_valid(): a valid entry count is insufficient
     * when tex_base would make the emitted texture slots overflow or wrap. */
    if (mapping->tex_base > ARRAY_SIZE(mapping->tex_to_image) ||
@@ -876,7 +878,8 @@ rd_emit_stage_ibos(struct rd_device *device, struct fd_ringbuffer *ring,
 void
 rd_emit_stage_textures(struct rd_device *device, struct fd_ringbuffer *ring,
                        enum a4xx_state_block sb, const struct rd_pipeline *stage,
-                        const struct rd_descriptor *descriptors, uint32_t skip_slot)
+                       const struct ir3_shader_variant *variant,
+                       const struct rd_descriptor *descriptors, uint32_t skip_slot)
 {
    const struct rd_nir_resource_usage *usage = &stage->resource_usage;
    if (usage->sampler_count) {
@@ -896,7 +899,7 @@ rd_emit_stage_textures(struct rd_device *device, struct fd_ringbuffer *ring,
    if (sb == SB4_VS_TEX) {
       /* Vertex storage resources use ISAM, never the FS IBO block.
        * ir3 tags SSBO mappings with UAV_SSBO, just as in the FS path. */
-      const struct ir3_ibo_mapping *mapping = &stage->variant->image_mapping;
+      const struct ir3_ibo_mapping *mapping = &variant->image_mapping;
       for (uint32_t i = 0; i < mapping->num_tex; i++) {
          uint32_t slot;
          if (!rd_mapping_descriptor(stage, mapping->tex_to_image[i], &slot))

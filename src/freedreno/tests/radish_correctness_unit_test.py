@@ -51,7 +51,7 @@ def assert_mock_members(body, mock, struct_name, member):
 
 def extract(source, name, cpp=False):
     prefix = r'^static bool ' if cpp else (
-        r'^(?:VKAPI_ATTR void VKAPI_CALL|(?:static (?:inline )?)?'
+        r'^(?:VKAPI_ATTR (?:void|VkResult) VKAPI_CALL|(?:static (?:inline )?)?'
         r'(?:void|bool|unsigned|uint32_t|uint64_t|VkResult|VkFormat|VkExtent3D|VkImageAspectFlags|'
         r'VkImageUsageFlags2KHR|nir_mem_access_size_align|'
         r'const struct (?:rd_binding|rd_nir_resource_binding|vk_sampler_state|'
@@ -87,12 +87,35 @@ def main():
     private = (driver / 'rd_private.h').read_text()
     subgroup = (driver / 'rd_subgroup.h').read_text()
     event = (driver / 'rd_event.c').read_text()
+    dependency = (driver / 'rd_dependency.h').read_text()
     query = (driver / 'rd_query.c').read_text()
     transfer = (driver / 'rd_transfer.c').read_text()
     assert '!buffer->memory' in extract(transfer, 'rd_transfer_range')
     assert '!buffer->memory->bo' in extract(transfer, 'rd_transfer_range')
-    assert 'src->vk.usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT' in extract(transfer, 'rd_CmdCopyBuffer')
-    assert 'if (!regions[i].size)' in extract(transfer, 'rd_CmdCopyBuffer')
+    copy_buffer = extract(transfer, 'rd_CmdCopyBuffer')
+    copy_buffer2 = extract(transfer, 'rd_CmdCopyBuffer2')
+    assert 'src->vk.usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT' in copy_buffer
+    assert 'if (!regions[i].size)' in copy_buffer
+    assert 'if (count && !regions)' in copy_buffer
+    assert 'if (!info || (info->regionCount && !info->pRegions))' in copy_buffer2
+    copy_image = extract(image_src, 'rd_CmdCopyImage')
+    copy_image2 = extract(image_src, 'rd_CmdCopyImage2')
+    buffer_image = extract(image_src, 'rd_record_buffer_image')
+    buffer_image2 = extract(image_src, 'rd_CmdCopyBufferToImage2')
+    image_buffer2 = extract(image_src, 'rd_CmdCopyImageToBuffer2')
+    assert 'if (!rd_image_command_valid(command, !count || regions))' in copy_image
+    assert 'if (!info || (info->regionCount && !info->pRegions))' in copy_image2
+    assert 'if (!rd_image_command_valid(command, !count || regions))' in buffer_image
+    assert 'if (!info || (info->regionCount && !info->pRegions))' in buffer_image2
+    assert 'if (!info || (info->regionCount && !info->pRegions))' in image_buffer2
+    clear_color = extract(image_src, 'rd_CmdClearColorImage')
+    assert 'color && (!count || ranges)' in clear_color
+    assert clear_color.index('color &&') < clear_color.index('util_format_pack_rgba')
+    blit_image2 = extract(graphics, 'rd_CmdBlitImage2')
+    resolve_image2 = extract(graphics, 'rd_CmdResolveImage2')
+    for image_info2 in (blit_image2, resolve_image2):
+        assert image_info2.index('if (!info)') < image_info2.index('info->srcImage')
+        assert '(info->regionCount && !info->pRegions)' in image_info2
     assert transfer.count('dst->vk.usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT') >= 2
     assert 'rd_transfer_range(command, dst, offset, size) || !size' in extract(transfer, 'rd_CmdFillBuffer')
     vk_runtime = driver.parent.parent / 'vulkan' / 'runtime'
@@ -140,6 +163,8 @@ def main():
     assert 'os_time_get_nano' not in execute_event
     assert 'vk_device_set_lost' not in execute_event
     event_wait = extract(event, 'rd_CmdWaitEvents2')
+    assert event_wait.index('if (count && (!events || !infos))') < event_wait.index('if (command->render_continue)')
+    assert 'rd_dependency_info_valid(&infos[i])' in event_wait
     assert 'if (command->render_continue)' in event_wait
     assert 'recorded[render_index + i] = wait;' in event_wait
     assert event_wait.index('rd_CmdPipelineBarrier2(') < event_wait.index('recorded[render_index + i] = wait;')
@@ -152,7 +177,11 @@ def main():
     begin_command = extract(command.replace('VKAPI_ATTR VkResult VKAPI_CALL', 'VkResult'),
                             'rd_BeginCommandBuffer')
     assert '\n   rd_command_reset(&command->vk, 0);' not in begin_command
+    assert begin_command.index('if (!info)') < begin_command.index('info->pNext')
     assert 'vk_command_buffer_begin(&command->vk, info);' in begin_command
+    execute_commands = extract(command, 'rd_CmdExecuteCommands')
+    assert execute_commands.index('if (count && !handles)') < execute_commands.index('handles[i]')
+    assert 'secondary->vk.level != VK_COMMAND_BUFFER_LEVEL_SECONDARY' in execute_commands
     assert '#define RD_MAX_WORKGROUP_DEPTH 64' in subgroup
     assert 'i == 2 && size[i] > RD_MAX_WORKGROUP_DEPTH' in subgroup
     assert 'RD_MAX_WORKGROUP_DEPTH}' in instance
@@ -194,6 +223,7 @@ def main():
     assert 'info->offset & (RD_MIN_MEMORY_MAP_ALIGNMENT - 1)' not in extract(memory_source, 'rd_MapMemory2')
     for name in ('rd_FlushMappedMemoryRanges', 'rd_InvalidateMappedMemoryRanges'):
         body = extract(memory_source, name)
+        assert body.index('if (count && !ranges)') < body.index('for (uint32_t i = 0; i < count; i++)')
         assert body.index('rd_mapped_range_size') < body.index('if (!memory->cached)')
     map_test = (tests / 'radish_map_memory2_test.c').read_text()
     assert 'memory.cached = false;' in map_test
@@ -204,12 +234,52 @@ def main():
     assert 'if (sb == SB4_VS_TEX)' in extract(resources, 'rd_emit_stage_textures')
     assert 'descriptor->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER &&' in extract(
         resources, 'rd_descriptor_ready')
+    assert '(!info->memoryBarrierCount || info->pMemoryBarriers)' in dependency
+    assert '(!info->bufferMemoryBarrierCount || info->pBufferMemoryBarriers)' in dependency
+    assert '(!info->imageMemoryBarrierCount || info->pImageMemoryBarriers)' in dependency
     barrier = extract(command, 'rd_CmdPipelineBarrier2')
+    assert barrier.index('if (!rd_dependency_info_valid(info))') < barrier.index('rd_render_barrier(command);')
     assert 'rd_render_barrier(command);' in barrier
     assert barrier.index('if (!rd_dependency_has_effect(info))') < barrier.index('rd_render_barrier(command);')
+    # HW visibility is only consumed after a completed, checked binning pass.
+    assert 'gfx->vs.v->constlen / 4' in extract(graphics, 'rd_gfx_program')
+    assert 'rd_gfx_consts(ring, device, &gfx->vs, SB4_VS_SHADER,' in graphics
+    assert 'binning ? gfx->vs_binning.v : gfx->vs.v' in extract(graphics, 'rd_gfx_draw')
+    assert '&v->image_mapping' in extract(resources, 'rd_stage_resources_ready')
+    assert 'result == VK_SUCCESS && debug_get_option_gmem_hw_binning()' in graphics
+    device_source = (driver / 'rd_device.c').read_text()
+    assert 'rd_init_vsc(device);' not in extract(device_source, 'rd_CreateDevice')
+    lazy_vsc = extract(device_source, 'rd_init_vsc')
+    assert 'return true;' in lazy_vsc and 'return false;' in lazy_vsc
+    assert 'device->vsc_pipe_bo[i] = NULL;' in lazy_vsc
+    probe = extract(graphics, 'rd_gmem_run_binning')
+    assert probe.index('rd_queue_drain_pending(') < probe.index('FD_BO_PREP_WRITE')
+    assert probe.index('rd_finish_submit(') < probe.index('FD_BO_PREP_READ')
+    assert probe.index('FD_BO_PREP_READ') < probe.index('rd_gmem_vsc_counts_valid(')
+    assert 'counts[i] = UINT32_MAX' in probe
+    assert 'segs[i].draw' in probe and 'true, UINT32_MAX, true' in probe
+    # Degenerate draws must be omitted identically from both GPU streams.
+    empty_skip = 'segs[i].maxx <= segs[i].minx || segs[i].maxy <= segs[i].miny'
+    assert probe.count(empty_skip) == 1
+    consumer_start = graphics.index('program_cache = (struct rd_gfx_program_cache) { .use_visibility = true };')
+    consumer_end = graphics.index('fd_ringbuffer_del(draw_ring);\n         draw_ring = consumer;', consumer_start)
+    assert graphics[consumer_start:consumer_end].count(empty_skip) == 1
+    assert 'CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY)' in extract(graphics, 'rd_gfx_draw_auto')
+    assert 'CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY)' in extract(graphics, 'rd_gfx_draw')
+    tile = extract(graphics, 'rd_gmem_emit_tile')
+    assert 'OUT_RING(ring, 0);' in tile and 'OUT_RING(ring, 0x1);' in tile
+    assert 'cull = false;\n      viewport_reuse = false;' in graphics
+    assert 'bool damage_tiles = !hw_binning &&' in graphics
     draw_preflight = extract(graphics, 'rd_gfx_draw')
     assert draw_preflight.index('rd_stage_resources_ready(') < draw_preflight.index('OUT_PKT4(')
     assert 'vk_device_set_lost(' in draw_preflight
+    resource_cache = extract(graphics, 'rd_gfx_resources_unchanged')
+    assert 'cache->resource_pipeline == gfx' in resource_cache
+    assert 'cache->vs_descriptors == draw->descriptors[0]' in resource_cache
+    assert 'cache->fs_descriptors == draw->descriptors[1]' in resource_cache
+    assert 'gmem_input_slot == UINT32_MAX' in resource_cache
+    draw_resources = extract(graphics, 'rd_gfx_draw')
+    assert draw_resources.index('rd_gfx_resources_unchanged(') < draw_resources.index('rd_emit_stage_textures(')
     assert 'copy->barrier |= render->trailing_barrier || input;' in graphics
     direct_dispatch = extract(command, 'rd_CmdDispatch')
     base_dispatch = extract(command, 'rd_CmdDispatchBase')
@@ -257,6 +327,10 @@ def main():
         query[query.index('rd_CmdEndQuery('):][:400]
     query_copy = extract(query, 'rd_CmdCopyQueryPoolResults')
     query_execute = extract(query, 'rd_execute_query')
+    assert 'rd_query_copy_cache(true, data + 8, 16, false)' in \
+        (tests / 'radish_correctness_unit_test.c').read_text()
+    assert query_execute.index('rd_query_results(') < \
+        query_execute.index('rd_query_copy_cache(dst->memory->cached, result_data, bytes, true)')
     assert '(flags & VK_QUERY_RESULT_WAIT_BIT)' not in query_copy
     assert '(command->flags & VK_QUERY_RESULT_WAIT_BIT)' not in query_execute
     assert 'recorded->flags = flags;' in query_copy
@@ -267,6 +341,16 @@ def main():
         multi_indexed.index('if (!command->index_buffer)') < \
         multi_indexed.index('rd_record_multi_draw(')
     assert 'indexed && count && !command->index_buffer' in extract(graphics, 'rd_record_indirect')
+    draw_indirect = extract(graphics, 'rd_resolve_draw_indirect')
+    draw_counts = extract(graphics, 'rd_draw_counts')
+    dispatch_indirect = extract(queue, 'rd_resolve_indirect')
+    assert draw_indirect.index('util_flush_inval_range((void *)map, size)') < draw_indirect.index('memcpy(&c, map, sizeof(c))')
+    assert draw_counts.index('util_flush_inval_range((void *)indices, bytes)') < draw_counts.index('rd_restart_counts(')
+    assert dispatch_indirect.index('util_flush_inval_range((void *)indirect, sizeof(VkDispatchIndirectCommand))') < dispatch_indirect.index('memcpy(&args, indirect, sizeof(args))')
+    cpu_transfer = extract(queue, 'rd_execute_transfer')
+    assert cpu_transfer.index('util_flush_inval_range((void *)src_data, transfer->size)') < cpu_transfer.index('memmove(dst_data, src_data, transfer->size)')
+    assert 'util_flush_inval_range(dst_data, transfer->size)' not in cpu_transfer
+    assert cpu_transfer.index('memmove(dst_data, src_data, transfer->size)') < cpu_transfer.index('util_flush_range(dst_data, transfer->size)')
     assert '!rd_image_required_vertex_buffer(attribute->format)' in extract(graphics, 'rd_vertex_input_valid')
     assert 'rd_vertex_input_valid(info->pVertexInputState)' in graphics
     assert 'first > RD_MAX_VERTEX_BINDINGS || count > RD_MAX_VERTEX_BINDINGS - first' in graphics
@@ -282,6 +366,15 @@ def main():
         assert private.count(field + '[RD_MAX_VERTEX_BINDINGS]') == 2
         assert field + '[32]' not in private
     assert descriptor.count('rd_descriptor_span_valid(') >= 4
+    update_sets = extract(descriptor, 'rd_UpdateDescriptorSets')
+    assert update_sets.index('if ((write_count && !writes) || (copy_count && !copies))') < \
+        update_sets.index('for (uint32_t i = 0; i < write_count; i++)')
+    layout_supported = extract(descriptor, 'rd_descriptor_layout_supported')
+    assert layout_supported.index('if (!info ||') < layout_supported.index('info->flags')
+    create_layout = extract(descriptor.replace('VKAPI_ATTR VkResult VKAPI_CALL', 'VkResult'),
+                             'rd_CreateDescriptorSetLayout')
+    assert create_layout.index('if (!out)') < create_layout.index('*out = VK_NULL_HANDLE')
+    assert create_layout.index('if (!info)') < create_layout.index('rd_descriptor_layout_supported(info,')
     diag_tail = queue[queue.rindex('if (device->trace) {'):]
     assert 'const struct rd_command *executed = recorded;' in queue
     assert '.type = executed->type' in diag_tail
@@ -445,6 +538,8 @@ def main():
             extract(nir_resources, 'rd_mark_resource') + extract(nir_resources, 'rd_lower_texture_sampler'))
         (directory / 'event_wait_under_test.h').write_text(
              extract(event, 'rd_record_event') + event_wait)
+        (directory / 'binning_under_test.h').write_text(
+            extract(graphics, 'rd_gmem_vsc_counts_valid'))
         (directory / 'audit_resources_under_test.h').write_text(''.join(extract(resources, name)
             for name in ('rd_mapping_descriptor', 'rd_stage_resources_ready', 'rd_emit_stage_textures')))
         (directory / 'storage_descriptor_under_test.h').write_text(
@@ -537,6 +632,7 @@ def main():
             extract(graphics, 'rd_vertex_input_valid') + extract(graphics, 'rd_indirect_range_valid') +
             extract(graphics, 'rd_indirect_draw_base_offsets'))
         (directory / 'indirect_record_under_test.h').write_text(
+            '#define RD_MAX_DRAW_INDIRECT_COUNT 4096\n' +
             extract(graphics, 'rd_indirect_range_valid') + extract(graphics, 'rd_record_indirect'))
         (directory / 'transfer_record_under_test.h').write_text(
             extract(transfer, 'rd_transfer_range') + extract(queue, 'rd_transfer_buffer_range') +
@@ -548,7 +644,8 @@ def main():
                             (tests / 'radish_transfer_record_test.c').read_text(),
                             'rd_transfer', 'transfer')
         (directory / 'query_range_under_test.h').write_text(
-            extract(query, 'rd_query_range') + extract(query, 'rd_query_layout'))
+            extract(query, 'rd_query_range') + extract(query, 'rd_query_layout') +
+            extract(query, 'rd_query_copy_cache'))
         (directory / 'dispatch_grid_under_test.h').write_text(
             extract(command, 'rd_dispatch_grid_valid'))
         (directory / 'push_constants_under_test.h').write_text(
@@ -626,7 +723,20 @@ def main():
         assert 'rd_gmem_emit_draw_seg(' not in pair
         assert 'enum { MAX_DRAWS = 64 };' in pair
         begin_rendering = extract(graphics, 'rd_CmdBeginRendering')
+        assert begin_rendering.index('if (!info)') < begin_rendering.index('info->colorAttachmentCount')
         assert 'layers > limits->maxMultiviewViewCount' in begin_rendering
+        vertex_bind = extract(graphics, 'rd_CmdBindVertexBuffers2')
+        assert vertex_bind.index('(count && (!buffers || !offsets))') < vertex_bind.index('for (uint32_t i = 0; i < count; i++)')
+        multi_vertex = extract(graphics, 'rd_CmdDrawMultiEXT')
+        multi_indexed = extract(graphics, 'rd_CmdDrawMultiIndexedEXT')
+        assert multi_vertex.index('rd_multi_draw_args_valid(draw_count, stride, sizeof(*vertex_info))') < multi_vertex.index('vk_foreach_multi_draw(')
+        assert multi_indexed.index('rd_multi_draw_args_valid(draw_count, stride, sizeof(*index_info))') < multi_indexed.index('vk_foreach_multi_draw_indexed(')
+        assert '#define RD_MAX_DRAW_INDIRECT_COUNT 4096' in private
+        assert 'DEBUG_GET_ONCE_BOOL_OPTION(native_indirect, "RADISH_NATIVE_INDIRECT", false)' in queue
+        assert '#define RD_MAX_MULTI_DRAW_COUNT 4096' in private
+        assert '.maxDrawIndirectCount = RD_MAX_DRAW_INDIRECT_COUNT' in instance
+        assert '.maxMultiDrawCount = RD_MAX_MULTI_DRAW_COUNT' in instance
+        assert 'count > RD_MAX_DRAW_INDIRECT_COUNT' in extract(graphics, 'rd_indirect_range_valid')
         assert 'rd_gmem_fp16_subpass_enabled())' in begin_rendering
         assert begin_rendering.count('!rd_render_add_clear(') == 2
         add_clear = extract(graphics, 'rd_render_add_clear')
@@ -652,6 +762,7 @@ def main():
             includes += ['-I', str(args.include)]
         for compiler, source, standard in ((args.cc, 'radish_correctness_unit_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_audit_resources_test.c', '-std=gnu11'),
+                                             (args.cc, 'radish_binning_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_storage_descriptor_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_audit_event_test.c', '-std=gnu11'),
                                              (args.cc, 'radish_query_results_test.c', '-std=gnu11'),

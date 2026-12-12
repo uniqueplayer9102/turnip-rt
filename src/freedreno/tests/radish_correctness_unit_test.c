@@ -349,6 +349,7 @@ static void test_export_waits(void)
 
 #include "sync_policy_under_test.h"
 
+#define RD_MAX_DRAW_INDIRECT_COUNT 4096
 #define RD_MAX_VERTEX_ATTRIBUTES 16
 #define RD_MAX_VERTEX_BINDINGS 16
 #define RD_MAX_VERTEX_BINDING_STRIDE 2048
@@ -371,6 +372,13 @@ static void test_indirect_ranges(void)
       assert(rd_indirect_range_valid(2 * cmd + 4, 0, 2, cmd + 4, cmd));
       assert(!rd_indirect_range_valid(2 * cmd + 3, 0, 2, cmd + 4, cmd));
    }
+   size_t draw_command_size = sizeof(VkDrawIndirectCommand);
+   assert(rd_indirect_range_valid((size_t)RD_MAX_DRAW_INDIRECT_COUNT * draw_command_size,
+                                  0, RD_MAX_DRAW_INDIRECT_COUNT, draw_command_size,
+                                  draw_command_size));
+   assert(!rd_indirect_range_valid((size_t)(RD_MAX_DRAW_INDIRECT_COUNT + 1) * draw_command_size,
+                                   0, RD_MAX_DRAW_INDIRECT_COUNT + 1, draw_command_size,
+                                   draw_command_size));
 
    uint32_t offsets[2];
    rd_indirect_draw_base_offsets(false, offsets);
@@ -382,6 +390,21 @@ static void test_indirect_ranges(void)
    assert(offsets[1] == offsetof(VkDrawIndexedIndirectCommand, firstInstance));
    /* firstIndex is at byte 8, but is not a shader/VFD base parameter. */
    assert(offsets[0] == 12 && offsets[1] == 16);
+}
+static unsigned query_cache_flush_count, query_cache_invalidate_count;
+static void *query_cache_last_data;
+static size_t query_cache_last_size;
+static void util_flush_range(void *data, size_t size)
+{
+   query_cache_flush_count++;
+   query_cache_last_data = data;
+   query_cache_last_size = size;
+}
+static void util_flush_inval_range(void *data, size_t size)
+{
+   query_cache_invalidate_count++;
+   query_cache_last_data = data;
+   query_cache_last_size = size;
 }
 #include "query_range_under_test.h"
 #include "dispatch_grid_under_test.h"
@@ -424,6 +447,7 @@ static void test_partial_mapping(void)
    struct rd_memory mem = { .vk.size = 8192, .map = &mem, .map_offset = 1024, .map_end = 4096 };
    VkMappedMemoryRange range = { .offset = 2048, .size = VK_WHOLE_SIZE };
    VkDeviceSize size;
+   assert(!rd_mapped_range_size(NULL, &range, &size));
    assert(rd_mapped_range_size(&mem, &range, &size) && size == 2048);
    range.size = 128;
    assert(rd_mapped_range_size(&mem, &range, &size) && size == 128);
@@ -1277,6 +1301,9 @@ static void test_draw_descriptor_set_generations(void)
    struct rd_descriptor_set src = { .layout = &src_layout }, dst = { .layout = &dst_layout };
    rd_descriptor_set_init_version(&device, &src);
    rd_descriptor_set_init_version(&device, &dst);
+   rd_UpdateDescriptorSets(VK_NULL_HANDLE, 1, NULL, 0, NULL);
+   rd_UpdateDescriptorSets(VK_NULL_HANDLE, 0, NULL, 1, NULL);
+   assert(!src.version.generation && !dst.version.generation);
    struct rd_render render = { .draws.size = sizeof(struct rd_draw) };
    struct rd_pipeline pipeline = {0}, other_pipeline = {0};
    struct rd_command_buffer a = {
@@ -1579,6 +1606,7 @@ static void test_descriptor_layout_bindings(void)
       .bindingCount = 3, .pBindings = entries,
    };
    uint32_t bindings, descriptors;
+   assert(!rd_descriptor_layout_supported(NULL, &bindings, &descriptors));
    assert(rd_descriptor_layout_supported(&info, &bindings, &descriptors));
    assert(bindings == 2 && descriptors == 3);
 
@@ -2222,6 +2250,22 @@ static void test_query_range(void)
    assert(!rd_query_layout(&pool, 1, 0, VK_QUERY_RESULT_PARTIAL_BIT, &bytes));
 }
 
+static void test_query_copy_cache(void)
+{
+   uint8_t data[64] = {0};
+   query_cache_flush_count = query_cache_invalidate_count = 0;
+   rd_query_copy_cache(false, data + 8, 16, false);
+   rd_query_copy_cache(false, data + 8, 16, true);
+   rd_query_copy_cache(true, data + 8, 0, false);
+   assert(!query_cache_flush_count && !query_cache_invalidate_count);
+   rd_query_copy_cache(true, data + 8, 16, false);
+   assert(!query_cache_flush_count && query_cache_invalidate_count == 1);
+   assert(query_cache_last_data == data + 8 && query_cache_last_size == 16);
+   rd_query_copy_cache(true, data + 8, 16, true);
+   assert(query_cache_flush_count == 1 && query_cache_invalidate_count == 1);
+   assert(query_cache_last_data == data + 8 && query_cache_last_size == 16);
+}
+
 static void test_vertex_input(void)
 {
    assert(rd_vertex_input_valid(NULL));
@@ -2782,7 +2826,7 @@ int main(void)
    test_ycbcr_sampler_slots(); test_ycbcr_texture_packets(); test_gmem_input_packet(); test_gmem_subpasses();
    test_clear_ds_recording();
    test_render_bounds(); test_meta_regions(); test_render_timestamps();
-   test_query_range(); test_dispatch_grid(); test_vertex_input(); test_push_constants(); test_gfx_push_packets();
+   test_query_range(); test_query_copy_cache(); test_dispatch_grid(); test_vertex_input(); test_push_constants(); test_gfx_push_packets();
    test_fence_export(); test_sync_policy(); test_compute_tail_batch(); test_sync_waits();
    test_export_waits();
    test_dispatch_preflight(); test_draw_descriptor_cache_enabled();

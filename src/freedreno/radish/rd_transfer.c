@@ -21,6 +21,10 @@ rd_CmdCopyBuffer(VkCommandBuffer handle, VkBuffer src_handle, VkBuffer dst_handl
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_buffer, src, src_handle);
    VK_FROM_HANDLE(rd_buffer, dst, dst_handle);
+   if (count && !regions) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    if (!src || !(src->vk.usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT) ||
        !dst || !(dst->vk.usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
@@ -46,6 +50,10 @@ VKAPI_ATTR void VKAPI_CALL
 rd_CmdCopyBuffer2(VkCommandBuffer handle, const VkCopyBufferInfo2 *info)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!info || (info->regionCount && !info->pRegions)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    for (uint32_t i = 0; i < info->regionCount; i++) {
       const VkBufferCopy2 *region = &info->pRegions[i];
       VkBufferCopy copy = {

@@ -124,8 +124,17 @@ int main(void)
    assert(rd_MapMemory2(d, &map, &out) == VK_ERROR_MEMORY_MAP_FAILED);
    VkMappedMemoryRange range = {.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
                                .memory = m, .offset = 128, .size = VK_WHOLE_SIZE};
+   assert(rd_FlushMappedMemoryRanges(d, 1, NULL) == VK_ERROR_MEMORY_MAP_FAILED);
+   assert(rd_InvalidateMappedMemoryRanges(d, 1, NULL) == VK_ERROR_MEMORY_MAP_FAILED);
+   assert(rd_FlushMappedMemoryRanges(d, 0, NULL) == VK_SUCCESS);
+   assert(rd_InvalidateMappedMemoryRanges(d, 0, NULL) == VK_SUCCESS);
+   range.memory = VK_NULL_HANDLE;
+   assert(rd_FlushMappedMemoryRanges(d, 1, &range) == VK_ERROR_MEMORY_MAP_FAILED);
+   assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_ERROR_MEMORY_MAP_FAILED);
+   range.memory = m;
+   unsigned flushes_before = flush_count;
    assert(rd_FlushMappedMemoryRanges(d, 1, &range) == VK_SUCCESS);
-   assert(flush_count == 1 && last_address == storage + 128 && last_size == 64);
+   assert(flush_count == flushes_before + 1 && last_address == storage + 128 && last_size == 64);
    assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_SUCCESS);
    assert(invalidate_count == 1 && last_address == storage + 128 && last_size == 64);
    prep_result = -1;

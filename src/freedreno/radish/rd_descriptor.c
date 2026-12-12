@@ -30,9 +30,11 @@ static bool
 rd_descriptor_layout_supported(const VkDescriptorSetLayoutCreateInfo *info,
                                 uint32_t *binding_count, uint32_t *descriptor_count)
 {
+   if (!binding_count || !descriptor_count)
+      return false;
    *binding_count = 0;
    *descriptor_count = 0;
-   if ((info->flags & ~VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR) ||
+   if (!info || (info->flags & ~VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR) ||
        (info->bindingCount && !info->pBindings))
       return false;
    uint32_t active_bindings[RD_MAX_BINDINGS];
@@ -78,6 +80,8 @@ VKAPI_ATTR void VKAPI_CALL
 rd_GetDescriptorSetLayoutSupport(VkDevice handle,
    const VkDescriptorSetLayoutCreateInfo *info, VkDescriptorSetLayoutSupport *support)
 {
+   if (!support)
+      return;
    uint32_t bindings, descriptors;
    support->supported = rd_descriptor_layout_supported(info, &bindings, &descriptors);
    VkDescriptorSetVariableDescriptorCountLayoutSupport *variable =
@@ -92,7 +96,11 @@ rd_CreateDescriptorSetLayout(VkDevice handle,
    const VkAllocationCallbacks *allocator, VkDescriptorSetLayout *out)
 {
    VK_FROM_HANDLE(rd_device, device, handle);
+   if (!out)
+      return VK_ERROR_INITIALIZATION_FAILED;
    *out = VK_NULL_HANDLE;
+   if (!info)
+      return VK_ERROR_INITIALIZATION_FAILED;
    uint32_t bindings, descriptors;
    if (!rd_descriptor_layout_supported(info, &bindings, &descriptors))
       return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -493,6 +501,8 @@ rd_UpdateDescriptorSets(UNUSED VkDevice handle, uint32_t write_count,
                          const VkWriteDescriptorSet *writes,
                          uint32_t copy_count, const VkCopyDescriptorSet *copies)
 {
+   if ((write_count && !writes) || (copy_count && !copies))
+      return;
    for (uint32_t i = 0; i < write_count; i++) {
       VK_FROM_HANDLE(rd_descriptor_set, set, writes[i].dstSet);
       if (!set)

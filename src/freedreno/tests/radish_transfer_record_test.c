@@ -138,6 +138,9 @@ int main(void)
    rd_CmdCopyBuffer(handle, (VkBuffer)(uintptr_t)&src, (VkBuffer)(uintptr_t)&dst, 2, regions);
    assert(!command.vk.error && command.count == 1);
    assert(command.commands[0].transfer.size == 16);
+   reset(&command);
+   rd_CmdCopyBuffer(handle, (VkBuffer)(uintptr_t)&src, (VkBuffer)(uintptr_t)&dst, 1, NULL);
+   assert(command.vk.error == VK_ERROR_UNKNOWN && !command.count);
 
    VkCopyBufferInfo2 info = {
       .sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2,
@@ -158,6 +161,19 @@ int main(void)
    dst.vk.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
    rd_CmdCopyBuffer2(handle, &info);
    assert(!command.vk.error && command.count == 1 && command.commands[0].type == RD_CMD_COPY);
+   reset(&command);
+   rd_CmdCopyBuffer2(handle, NULL);
+   assert(command.vk.error == VK_ERROR_UNKNOWN && !command.count);
+   info.pRegions = NULL;
+   reset(&command);
+   rd_CmdCopyBuffer2(handle, &info);
+   assert(command.vk.error == VK_ERROR_UNKNOWN && !command.count);
+   info.regionCount = 0;
+   reset(&command);
+   rd_CmdCopyBuffer2(handle, &info);
+   assert(!command.vk.error && !command.count);
+   info.regionCount = 1;
+   info.pRegions = &region2;
 
    reset(&command);
    dst.vk.usage = 0;

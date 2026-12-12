@@ -15,6 +15,7 @@
 #include "vk_pipeline.h"
 #include "drm-uapi/dma-buf.h"
 #include "util/libsync.h"
+#include "util/cache_ops.h"
 #include "util/u_sync_provider.h"
 #include "util/u_math.h"
 #include "util/u_atomic.h"
@@ -2870,9 +2871,14 @@ rd_execute_transfer(struct rd_device *device, enum rd_command_type type,
       void *dst_map = fd_bo_map(dst);
       if (!src_map || !dst_map)
          return VK_ERROR_MEMORY_MAP_FAILED;
-      memmove((uint8_t *)dst_map + transfer->dst->offset + transfer->dst_offset,
-              (uint8_t *)src_map + transfer->src->offset + transfer->src_offset,
-              transfer->size);
+      const uint8_t *src_data = (uint8_t *)src_map + transfer->src->offset + transfer->src_offset;
+      uint8_t *dst_data = (uint8_t *)dst_map + transfer->dst->offset + transfer->dst_offset;
+      if (transfer->src->memory->cached)
+         util_flush_inval_range((void *)src_data, transfer->size);
+      __sync_synchronize();
+      memmove(dst_data, src_data, transfer->size);
+      if (transfer->dst->memory->cached)
+         util_flush_range(dst_data, transfer->size);
       __sync_synchronize();
       if (debug)
          fprintf(stderr, "RADISH_BUFFER_TRANSFER type=%u path=cpu bytes=%" PRIu64 " submits=0 result=0\n",
@@ -2948,9 +2954,12 @@ rd_resolve_indirect(struct rd_device *device, struct rd_dispatch *dispatch)
    const uint8_t *map = fd_bo_map(bo);
    if (!map)
       return VK_ERROR_MEMORY_MAP_FAILED;
+   const uint8_t *indirect = map + buffer->offset + dispatch->indirect_offset;
+   if (buffer->memory->cached)
+      util_flush_inval_range((void *)indirect, sizeof(VkDispatchIndirectCommand));
    __sync_synchronize();
    VkDispatchIndirectCommand args;
-   memcpy(&args, map + buffer->offset + dispatch->indirect_offset, sizeof(args));
+   memcpy(&args, indirect, sizeof(args));
    dispatch->grid[0] = args.x;
    dispatch->grid[1] = args.y;
    dispatch->grid[2] = args.z;

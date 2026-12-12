@@ -38,6 +38,8 @@
 #define RD_MIN_MEMORY_MAP_ALIGNMENT 64u
 #define RD_MAX_VERTEX_ATTRIBUTES 16
 #define RD_MAX_VERTEX_BINDINGS 16
+#define RD_MAX_DRAW_INDIRECT_COUNT 4096
+#define RD_MAX_MULTI_DRAW_COUNT 4096
 #define RD_MAX_VERTEX_BINDING_STRIDE 2048
 #define RD_MAX_VERTEX_ATTRIBUTE_OFFSET 2047
 
@@ -144,6 +146,9 @@ struct rd_device {
    uint64_t gmem_base;
    bool gmem_size_valid;
    char *gmem_disable_file;
+   /* A5xx HW binning (VSC) buffers for the GMEM path; NULL disables it */
+   struct fd_bo *vsc_pipe_bo[16];
+   struct fd_bo *vsc_size_bo;
    struct list_head active_queries;
    simple_mtx_t query_mutex;
    bool query_mutex_initialized;
@@ -239,6 +244,7 @@ struct rd_gfx_shader {
 /* Graphics part of a pipeline (rd_graphics.c). */
 struct rd_gfx_pipeline {
    struct rd_gfx_shader vs, fs;
+   struct rd_gfx_shader vs_binning;
    struct vk_graphics_pipeline_all_state all;
    struct vk_graphics_pipeline_state state;
    struct vk_dynamic_graphics_state dynamic;
@@ -518,6 +524,7 @@ VkResult rd_finish_submit(struct rd_device *device, struct fd_submit *submit,
                           struct rd_gpu_elapsed *sample);
 void rd_emit_stage_textures(struct rd_device *device, struct fd_ringbuffer *ring,
                             enum a4xx_state_block sb, const struct rd_pipeline *stage,
+                            const struct ir3_shader_variant *variant,
                             const struct rd_descriptor *descriptors,
                             uint32_t skip_slot);
 void rd_emit_gmem_fp16_input(struct fd_ringbuffer *ring, uint32_t slot, uint64_t address,
@@ -554,7 +561,10 @@ void rd_render_barrier(struct rd_command_buffer *command);
 void rd_gfx_pipeline_destroy(struct rd_device *device, struct rd_pipeline *pipeline);
 void rd_sampler_descriptor(const struct vk_sampler_state *state, uint32_t words[4]);
 bool rd_descriptor_ready(const struct rd_descriptor *descriptor, bool require_native_pitch);
-bool rd_stage_resources_ready(const struct rd_pipeline *stage, const struct rd_descriptor *descriptors);
+bool rd_init_vsc(struct rd_device *device);
+bool rd_stage_resources_ready(const struct rd_pipeline *stage,
+                              const struct ir3_shader_variant *v,
+                              const struct rd_descriptor *descriptors);
 bool rd_descriptor_dynamic_offset_valid(const struct rd_descriptor *descriptor,
                                         uint32_t offset);
 bool rd_descriptor_apply_dynamic_offset(struct rd_descriptor *descriptor,

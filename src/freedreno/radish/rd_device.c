@@ -145,6 +145,44 @@ rd_sync_wait_many(struct vk_device *device, uint32_t count,
    }
 }
 
+/* Lazily allocate device-wide VSC buffers on the serialized submit path.
+ * Failure leaves all handles NULL so the normal GMEM path remains usable. */
+bool
+rd_init_vsc(struct rd_device *device)
+{
+   if (device->vsc_size_bo)
+      return true;
+   for (uint32_t i = 0; i < ARRAY_SIZE(device->vsc_pipe_bo); i++) {
+      device->vsc_pipe_bo[i] = fd_bo_new(device->fd, 0x20000, 0, "vsc_pipe[%u]", i);
+      if (!device->vsc_pipe_bo[i])
+         goto fail;
+   }
+   device->vsc_size_bo = fd_bo_new(device->fd, 64, 0, "vsc_size");
+   if (device->vsc_size_bo)
+      return true;
+ fail:
+   for (uint32_t i = 0; i < ARRAY_SIZE(device->vsc_pipe_bo); i++) {
+      if (device->vsc_pipe_bo[i])
+         fd_bo_del(device->vsc_pipe_bo[i]);
+      device->vsc_pipe_bo[i] = NULL;
+   }
+   if (device->vsc_size_bo)
+      fd_bo_del(device->vsc_size_bo);
+   device->vsc_size_bo = NULL;
+   return false;
+}
+
+static void
+rd_fini_vsc(struct rd_device *device)
+{
+   for (uint32_t i = 0; i < ARRAY_SIZE(device->vsc_pipe_bo); i++) {
+      if (device->vsc_pipe_bo[i])
+         fd_bo_del(device->vsc_pipe_bo[i]);
+   }
+   if (device->vsc_size_bo)
+      fd_bo_del(device->vsc_size_bo);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 rd_CreateDevice(VkPhysicalDevice handle, const VkDeviceCreateInfo *info,
                 const VkAllocationCallbacks *allocator, VkDevice *out)
@@ -273,6 +311,7 @@ fail:
    }
    if (device->border_colors)
       fd_bo_del(device->border_colors);
+   rd_fini_vsc(device);
    if (device->control)
       fd_bo_del(device->control);
    if (device->compiler)
@@ -299,6 +338,7 @@ rd_DestroyDevice(VkDevice handle, const VkAllocationCallbacks *allocator)
    simple_mtx_destroy(&device->meta_mutex);
    simple_mtx_destroy(&device->query_mutex);
    rd_trace_finish(device);
+   rd_fini_vsc(device);
    fd_bo_del(device->border_colors);
    fd_bo_del(device->control);
    ir3_compiler_destroy(device->compiler);

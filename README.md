@@ -139,6 +139,7 @@ only after their submits retire.
 | --- | --- | --- |
 | `RADISH_GMEM` | `1` | use the GMEM tiled path for eligible passes; `0` forces bypass |
 | `RADISH_GMEM_MIN_DRAWS` | `4` | minimum draw count for a pass to take GMEM |
+| `RADISH_GMEM_HW_BINNING` | `0` | experimental A5xx hardware visibility binning for eligible color-only GMEM passes; lazily allocates VSC buffers, completes binning and checks pipe counts before consuming visibility; unsupported layouts, upload/allocation failures or overflow use normal GMEM replay; disables software tile/draw culling while active |
 | `RADISH_GMEM_CULL` | `1` | skip draws whose scissor bounds miss a tile |
 | `RADISH_GMEM_VIEWPORT_REUSE` | `1` | carry viewport state across tiles (requires cull) |
 | `RADISH_GMEM_DUMP` | `0` | print tile layout and cull/viewport counters per GMEM render |
@@ -183,7 +184,7 @@ only after their submits retire.
 | `RADISH_ASYNC_RENDER_FENCE` | `1` | allow an eligible tail render in an async submit to export its GPU fence; `0` forces the CPU signal fallback |
 | `RADISH_FENCE_DEBUG` | `0` | log input-fence and shared-buffer fence state around low-level submits |
 | `RADISH_COMPUTE_TAIL_FENCE` | `0` | request a fence fd only on the final batch of an eligible direct compute dispatch at the end of a non-async submit |
-| `RADISH_NATIVE_INDIRECT` | `0` | experimental: execute eligible short, barrier-free SSBO indirect compute kernels without CPU argument readback; opt-in pending broader workload validation |
+| `RADISH_NATIVE_INDIRECT` | `0` | use A5xx native indirect dispatch for eligible short, barrier-free SSBO compute kernels; set `0` to force CPU argument resolution |
 | `RADISH_NATIVE_INDIRECT_DEBUG` | `0` | log native/CPU indirect selection and execution result; diagnostics only |
 | `RADISH_NATIVE_DRAW_INDIRECT` | `0` | experimental GPU-native indexed/nonindexed indirect drawing for eligible query-free color-only sysmem renders; unsupported renders use CPU resolution |
 | `RADISH_DRAW_INDIRECT_DEBUG` | `0` | log native/CPU indirect draw selection; diagnostics only |
@@ -220,14 +221,15 @@ detailed wait lines.
 and importable signal syncs. It does not apply while profiling or tracing. If
 the final batch's fence cannot be used, the driver waits and signals on the CPU.
 
-`RADISH_NATIVE_INDIRECT=1` uses A5xx native indirect dispatch for short, non-looping,
-single-wave-size SSBO kernels accepted by the bounded submit window. Shared memory,
+A5xx native indirect dispatch is opt-in (`RADISH_NATIVE_INDIRECT=1`) for short, non-looping,
+single-wave-size SSBO kernels accepted by the bounded submit window. Set
+`RADISH_NATIVE_INDIRECT=0` to force CPU argument resolution. Shared memory,
 barriers, atomics/coherent accesses, sampling, private memory and active queries
 retain the CPU-resolved chunk path. Profiling and tracing also retain that path.
 Dispatch dimensions and `gl_NumWorkGroups` are read on the GPU; only the three
-argument words are copied into padded driver-parameter storage. The new path is
-opt-in because it bypasses CPU workgroup chunking; large-grid and sustained workload
-validation remain necessary. No extension advertisement changes.
+argument words are copied into padded driver-parameter storage. This conservative
+eligibility gate avoids bypassing CPU workgroup chunking for complex kernels. No
+extension advertisement changes.
 
 Host packet/eligibility checks:
 `python3 src/freedreno/tests/radish_indirect_packet_test.py --build /path/to/host-build`.

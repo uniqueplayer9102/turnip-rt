@@ -154,6 +154,11 @@ rd_UnmapMemory2(VkDevice handle, const VkMemoryUnmapInfo *info)
    VK_FROM_HANDLE(rd_memory, memory, info->memory);
    if (info->flags || !memory->map)
       return VK_ERROR_MEMORY_MAP_FAILED;
+   /* Write back host-cached mappings so a later invalidate by the driver
+    * cannot discard unflushed application writes. */
+   if (memory->cached && memory->map_end > memory->map_offset)
+      util_flush_range((uint8_t *)memory->map + memory->map_offset,
+                       memory->map_end - memory->map_offset);
    __sync_synchronize();
    memory->map = NULL;
    memory->map_offset = memory->map_end = 0;
@@ -164,7 +169,7 @@ static bool
 rd_mapped_range_size(const struct rd_memory *memory, const VkMappedMemoryRange *range,
                      VkDeviceSize *size)
 {
-   if (!memory->map || !range->size ||
+   if (!memory || !memory->map || !range->size ||
        range->offset < memory->map_offset || range->offset >= memory->map_end)
       return false;
    VkDeviceSize remaining = memory->map_end - range->offset;
@@ -176,6 +181,8 @@ VKAPI_ATTR VkResult VKAPI_CALL
 rd_FlushMappedMemoryRanges(VkDevice handle, uint32_t count,
                            const VkMappedMemoryRange *ranges)
 {
+   if (count && !ranges)
+      return VK_ERROR_MEMORY_MAP_FAILED;
    for (uint32_t i = 0; i < count; i++) {
       VK_FROM_HANDLE(rd_memory, memory, ranges[i].memory);
       VkDeviceSize size;
@@ -194,6 +201,8 @@ rd_InvalidateMappedMemoryRanges(VkDevice handle, uint32_t count,
                                 const VkMappedMemoryRange *ranges)
 {
    VK_FROM_HANDLE(rd_device, device, handle);
+   if (count && !ranges)
+      return VK_ERROR_MEMORY_MAP_FAILED;
    for (uint32_t i = 0; i < count; i++) {
       VK_FROM_HANDLE(rd_memory, memory, ranges[i].memory);
       VkDeviceSize size;

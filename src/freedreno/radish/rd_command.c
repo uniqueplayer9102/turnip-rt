@@ -93,6 +93,8 @@ VKAPI_ATTR VkResult VKAPI_CALL
 rd_BeginCommandBuffer(VkCommandBuffer handle, const VkCommandBufferBeginInfo *info)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!info)
+      return VK_ERROR_INITIALIZATION_FAILED;
    const VkDeviceGroupCommandBufferBeginInfo *group =
       vk_find_struct_const(info->pNext, DEVICE_GROUP_COMMAND_BUFFER_BEGIN_INFO);
    if (group && group->deviceMask != 1)
@@ -521,9 +523,21 @@ rd_CmdExecuteCommands(VkCommandBuffer handle, uint32_t count,
                        const VkCommandBuffer *handles)
 {
    VK_FROM_HANDLE(rd_command_buffer, primary, handle);
+   if (count && !handles) {
+      rd_set_error(&primary->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    rd_invalidate_draw_descriptor_cache(primary);
    for (uint32_t i = 0; i < count; i++) {
+      if (!handles[i]) {
+         rd_set_error(&primary->vk, VK_ERROR_UNKNOWN);
+         return;
+      }
       VK_FROM_HANDLE(rd_command_buffer, secondary, handles[i]);
+      if (secondary->vk.level != VK_COMMAND_BUFFER_LEVEL_SECONDARY) {
+         rd_set_error(&primary->vk, VK_ERROR_UNKNOWN);
+         return;
+      }
       util_dynarray_foreach(&secondary->commands, struct rd_command, source) {
          if (source->type == RD_CMD_RENDER) {
             /* Draws of a secondary recorded inside a render pass join the
@@ -605,6 +619,10 @@ VKAPI_ATTR void VKAPI_CALL
 rd_CmdPipelineBarrier2(VkCommandBuffer handle, const VkDependencyInfo *info)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!rd_dependency_info_valid(info)) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
    if (!rd_dependency_has_effect(info))
       return;
    if (info->imageMemoryBarrierCount &&
