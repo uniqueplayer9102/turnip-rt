@@ -1617,6 +1617,15 @@ rd_CmdCopyImage2(VkCommandBuffer handle, const VkCopyImageInfo2 *info)
    }
 }
 
+static bool
+rd_buffer_image_offset_aligned(VkFormat format, VkDeviceSize offset)
+{
+   if (offset % 4)
+      return false;
+   return !vk_format_is_compressed(format) ||
+      (vk_format_get_blocksize(format) && !(offset % vk_format_get_blocksize(format)));
+}
+
 static void
 rd_record_buffer_image(struct rd_command_buffer *command, struct rd_buffer *buffer,
                        struct rd_image *image, VkImageLayout layout, bool to_image,
@@ -1667,7 +1676,7 @@ rd_record_buffer_image(struct rd_command_buffer *command, struct rd_buffer *buff
           (!region->bufferRowLength || !(region->bufferRowLength % bw)) &&
           (!region->bufferImageHeight || !(region->bufferImageHeight % bh)) &&
           (slices == 1 || DIV_ROUND_UP(height, bh) <= RD_IMAGE_MAX_SIZE / row) &&
-           !(region->bufferOffset % cpp)))
+          rd_buffer_image_offset_aligned(format, region->bufferOffset)))
          return;
       VkBufferImageCopy2 region2 = {
          .sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2,

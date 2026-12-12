@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Execute the real D24S8 lane-copy loop with GPU-free memory mocks. */
+/* Exercise GPU-free compressed-block and D24S8 transfer copies. */
 #include <assert.h>
 #include <inttypes.h>
 #include <stdbool.h>
@@ -93,19 +93,37 @@ static uint64_t rd_image_clear_cpu(uint8_t *map, const struct rd_image_transfer 
    return 0;
 }
 
-static uint64_t rd_image_copy_cpu(uint8_t *dst, const uint8_t *src,
-   const struct rd_image_transfer *transfer, bool coalesce)
-{
-   (void)dst; (void)src; (void)transfer; (void)coalesce;
-   return 0;
-}
-
 static bool debug_get_option_cpu_image_clear_bulk(void) { return false; }
 static bool debug_get_option_cpu_image_copy_bulk(void) { return false; }
 static bool debug_get_option_cpu_image_copy_debug(void) { return false; }
 static bool debug_get_option_cpu_image_clear_debug(void) { return false; }
 
 #include "stencil_copy_under_test.h"
+
+static void test_compressed_block_transfer(void)
+{
+   memset(src_map, 0xcd, sizeof(src_map));
+   memset(dst_map, 0xcd, sizeof(dst_map));
+   uint8_t expected[128];
+   memset(expected, 0xcd, sizeof(expected));
+   for (unsigned y = 0; y < 2; y++) {
+      for (unsigned x = 0; x < 16; x++) {
+         uint8_t value = 0x20 + y * 16 + x;
+         src_map[4 + y * 24 + x] = value;
+         expected[12 + y * 32 + x] = value;
+      }
+   }
+   struct rd_image_transfer transfer = {
+      .src_buffer = &src_buffer, .dst_image = &dst_image,
+      .src_offset = 4, .dst_offset = 12,
+      .src_row_pitch = 24, .dst_row_pitch = 32,
+      .src_slice_pitch = 48, .dst_slice_pitch = 64,
+      .row_bytes = 16, .rows = 2, .slices = 1,
+   };
+   struct rd_device device = {0};
+   assert(rd_execute_image_transfer(&device, &transfer, false, NULL) == VK_SUCCESS);
+   assert(!memcmp(dst_map, expected, sizeof(expected)));
+}
 
 static void test_image_to_buffer(void)
 {
@@ -196,6 +214,7 @@ static void test_depth_write_preserves_stencil(void)
 
 int main(void)
 {
+   test_compressed_block_transfer();
    test_image_to_buffer();
    test_buffer_to_image();
    test_depth_write_preserves_stencil();
