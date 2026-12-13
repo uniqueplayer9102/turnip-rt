@@ -237,6 +237,8 @@ struct rd_pipeline;
 struct rd_gfx_shader {
    struct ir3_shader_variant *v;
    struct fd_bo *bo;
+   /* Captured before lowering: ir3 only computes has_no_side_effects for FS. */
+   bool writes_memory;
    uint32_t push_first, push_end; /* dwords, rounded to CP_LOAD_STATE4 units */
    /* per-stage resource slots (only the resource fields are used) */
    struct rd_pipeline *res;

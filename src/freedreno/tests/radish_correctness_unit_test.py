@@ -284,7 +284,8 @@ def main():
     # Degenerate draws must be omitted identically from both GPU streams.
     empty_skip = 'segs[i].maxx <= segs[i].minx || segs[i].maxy <= segs[i].miny'
     assert probe.count(empty_skip) == 1
-    consumer_start = graphics.index('program_cache = (struct rd_gfx_program_cache) { .use_visibility = true };')
+    consumer_start = graphics.index('program_cache = (struct rd_gfx_program_cache) {')
+    assert '.use_visibility = debug_get_option_gmem_hw_binning_consume()' in graphics
     consumer_end = graphics.index('fd_ringbuffer_del(draw_ring);\n         draw_ring = consumer;', consumer_start)
     assert graphics[consumer_start:consumer_end].count(empty_skip) == 1
     assert 'CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY)' in extract(graphics, 'rd_gfx_draw_auto')

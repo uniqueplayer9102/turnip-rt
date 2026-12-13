@@ -38,6 +38,7 @@ void rd_destroy_pipeline_public(struct rd_device *device, struct rd_pipeline *pi
 
 DEBUG_GET_ONCE_BOOL_OPTION(gmem, "RADISH_GMEM", true)
 DEBUG_GET_ONCE_BOOL_OPTION(gmem_hw_binning, "RADISH_GMEM_HW_BINNING", false)
+DEBUG_GET_ONCE_BOOL_OPTION(gmem_hw_binning_consume, "RADISH_GMEM_HW_BINNING_CONSUME", true)
 DEBUG_GET_ONCE_BOOL_OPTION(gmem_hw_binning_debug, "RADISH_GMEM_HW_BINNING_DEBUG", false)
 DEBUG_GET_ONCE_BOOL_OPTION(gmem_cull, "RADISH_GMEM_CULL", true)
 DEBUG_GET_ONCE_BOOL_OPTION(gmem_viewport_reuse, "RADISH_GMEM_VIEWPORT_REUSE", true)
@@ -403,6 +404,9 @@ rd_gfx_compile(struct rd_device *device, struct rd_pipeline *pipeline,
          fprintf(stderr, "radish: shader to NIR failed (%d)\n", result);
       return result;
    }
+   /* ir3_shader_variant::has_no_side_effects is only set for fragment
+    * shaders; capture the real property before Radish rewrites memory ops. */
+   shader->writes_memory = nir->info.writes_memory;
    NIR_PASS(_, nir, nir_lower_global_vars_to_local);
    if (nir->info.stage == MESA_SHADER_VERTEX) {
       /* A vertex shader that never writes gl_Position (positions are then
@@ -5136,7 +5140,8 @@ rd_execute_render_gmem(struct rd_device *device, const struct rd_render *render,
       if (!gfx->vs_binning.bo) {
          diag.reason = "binning_vs_unavailable";
          hw_binning = false;
-      } else if (!gfx->vs.v->has_no_side_effects) {
+      } else if (gfx->vs.writes_memory) {
+         /* Binning replays the VS: never duplicate memory writes. */
          diag.reason = "vs_side_effects";
          hw_binning = false;
       } else if (!rd_stage_resources_ready(gfx->vs.res, gfx->vs_binning.v,
@@ -5191,7 +5196,9 @@ rd_execute_render_gmem(struct rd_device *device, const struct rd_render *render,
          diag.reason = "consumer_alloc_failed";
          hw_binning = false;
       } else {
-         program_cache = (struct rd_gfx_program_cache) { .use_visibility = true };
+         program_cache = (struct rd_gfx_program_cache) {
+            .use_visibility = debug_get_option_gmem_hw_binning_consume(),
+         };
          for (size_t i = 0; i < nr_segs; i++) {
             /* Match the binning pass: empty draws are omitted from both streams. */
             if (segs[i].maxx <= segs[i].minx || segs[i].maxy <= segs[i].miny)
