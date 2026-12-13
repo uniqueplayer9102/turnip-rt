@@ -545,6 +545,7 @@ VkResult rd_try_gmem_fp16_subpasses(struct rd_device *device, const struct rd_re
                                     const struct rd_render *dst, struct rd_submit_window *window);
 bool rd_render_batch_supported(struct rd_device *device, const struct rd_render *render);
 bool rd_render_native_indirect_supported(struct rd_device *device, const struct rd_render *render);
+bool rd_execute_render_gmem_supported(struct rd_device *device, const struct rd_render *render);
 VkResult rd_execute_render_batch(struct rd_device *device, const struct rd_command *commands,
                                  unsigned count, struct rd_submit_window *window);
 VkResult rd_finish_window_submit(struct rd_device *device,

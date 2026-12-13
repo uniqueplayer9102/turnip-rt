@@ -242,6 +242,19 @@ def main():
     assert barrier.index('if (!rd_dependency_info_valid(info))') < barrier.index('rd_render_barrier(command);')
     assert 'rd_render_barrier(command);' in barrier
     assert barrier.index('if (!rd_dependency_has_effect(info))') < barrier.index('rd_render_barrier(command);')
+    # UBO standard layout is byte-addressed and experimental, not an API bump.
+    assert 'debug_get_bool_option("RADISH_UNIFORM_BUFFER_STANDARD_LAYOUT", false)' in instance
+    assert '.uniformBufferStandardLayout = extensions.KHR_uniform_buffer_standard_layout' in instance
+    assert '.apiVersion = VK_API_VERSION_1_1' in instance
+    assert 'return rd_nir_lower_ubo_load(b, intr, NULL);' in extract(pipeline, 'rd_lower_intrinsic')
+    assert 'rd_lower_stage_buffers(nir, shader->res)' in graphics
+    assert 'nir_var_mem_ssbo | nir_var_mem_ubo' in graphics
+    ubo_lower = (driver / 'rd_nir_ubo.c').read_text()
+    for preserved in ('intr->src[0].ssa, intr->src[1].ssa',
+                      '.align_mul = nir_intrinsic_align_mul(intr)',
+                      '.align_offset = nir_intrinsic_align_offset(intr)',
+                      '.access = nir_intrinsic_access(intr)'):
+        assert preserved in ubo_lower
     # HW visibility is only consumed after a completed, checked binning pass.
     assert 'gfx->vs.v->constlen / 4' in extract(graphics, 'rd_gfx_program')
     assert 'rd_gfx_consts(ring, device, &gfx->vs, SB4_VS_SHADER,' in graphics
@@ -258,6 +271,15 @@ def main():
     assert probe.index('rd_finish_submit(') < probe.index('FD_BO_PREP_READ')
     assert probe.index('FD_BO_PREP_READ') < probe.index('rd_gmem_vsc_counts_valid(')
     assert 'counts[i] = UINT32_MAX' in probe
+    assert 'DEBUG_GET_ONCE_BOOL_OPTION(gmem_hw_binning_debug, "RADISH_GMEM_HW_BINNING_DEBUG", false)' in graphics
+    report = extract(graphics, 'rd_gmem_hw_binning_report')
+    assert report.index('if (!debug_get_option_gmem_hw_binning_debug())') < report.index('fprintf(')
+    for forbidden in ('fd_bo_', 'rd_queue_drain', 'rd_finish_submit', 'OUT_RELOC', 'iova'):
+        assert forbidden not in report
+    assert probe.index('FD_BO_PREP_READ') < probe.index('memcpy(diag->counts')
+    assert 'if (debug_get_option_gmem_hw_binning_debug())' in probe
+    assert 'rd_gmem_vsc_count_masks(diag->active' in probe
+    assert 'overflow_missing_write' in probe and 'missing_write' in probe
     assert 'segs[i].draw' in probe and 'true, UINT32_MAX, true' in probe
     # Degenerate draws must be omitted identically from both GPU streams.
     empty_skip = 'segs[i].maxx <= segs[i].minx || segs[i].maxy <= segs[i].miny'
@@ -540,7 +562,8 @@ def main():
         (directory / 'event_wait_under_test.h').write_text(
              extract(event, 'rd_record_event') + event_wait)
         (directory / 'binning_under_test.h').write_text(
-            extract(graphics, 'rd_gmem_vsc_counts_valid'))
+            extract(graphics, 'rd_gmem_vsc_counts_valid') +
+            extract(helpers, 'rd_gmem_vsc_count_masks'))
         (directory / 'audit_resources_under_test.h').write_text(''.join(extract(resources, name)
             for name in ('rd_mapping_descriptor', 'rd_stage_resources_ready', 'rd_emit_stage_textures')))
         (directory / 'storage_descriptor_under_test.h').write_text(
@@ -621,9 +644,21 @@ def main():
         (directory / 'sync_waits_under_test.h').write_text(
             extract(sync_header, 'vk_sync_waits_have_timeline'))
         (directory / 'export_waits_under_test.h').write_text(extract(queue, 'rd_export_waits'))
+        (directory / 'fault_pending_under_test.h').write_text(''.join(
+            extract(queue, name) for name in ('rd_device_faulted',
+                                              'rd_signal_submit_fence')))
         (directory / 'pending_wait_under_test.h').write_text(''.join(
             extract(device_src, name) for name in ('rd_sync_wait_binary_available',
                                                     'rd_sync_wait_many')))
+        vk_queue_runtime = (vk_runtime / 'vk_queue.c').read_text()
+        idle_body = extract(vk_queue_runtime, 'vk_common_QueueWaitIdle')
+        cpu_wait_start = vk_queue_runtime.index('static const struct vk_sync_type *\nget_cpu_wait_type(')
+        cpu_wait_end = vk_queue_runtime.index('\n}', cpu_wait_start) + 3
+        (directory / 'queue_wait_idle_under_test.h').write_text(
+            vk_queue_runtime[cpu_wait_start:cpu_wait_end] + '\n' + idle_body + '\n')
+        idle_body = idle_body.replace(
+            '   VkResult result;', '   VkResult result = VK_SUCCESS;')
+        assert 'vk_queue_drain(queue)' in idle_body
         (directory / 'sync_policy_under_test.h').write_text(''.join(
             extract(queue, name) for name in ('rd_compute_can_defer', 'rd_publish_signal_fences',
                                               'rd_compute_tail_batch',
@@ -785,6 +820,8 @@ def main():
                                              (args.cc, 'radish_wsi_extensions_test.c', '-std=gnu11'),
                                             (args.cc, 'radish_attachment_none_test.c', '-std=gnu11'),
                                             (args.cc, 'radish_pending_wait_test.c', '-std=gnu11'),
+                                            (args.cc, 'radish_fault_pending_test.c', '-std=gnu11'),
+                                            (args.cc, 'radish_queue_idle_test.c', '-std=gnu11'),
                                             (args.cxx, 'radish_cache_metadata_test.cpp', '-std=c++17')):
             binary = directory / Path(source).stem
             subprocess.run([*shlex.split(compiler), standard, '-Wall', '-Wextra', '-Werror', '-O2', '-fno-strict-aliasing',

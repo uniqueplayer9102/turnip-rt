@@ -1101,6 +1101,13 @@ rd_async_queue_submit_supported(struct rd_device *device, struct vk_queue_submit
                   fprintf(stderr, "RADISH_ASYNC_SYNC_SKIP indirect-draw\n");
                return false;
             }
+            /* GMEM resolves indirect arguments on the CPU while recording the
+             * ring, before the exported wait fence is submitted to the kernel. */
+            if (rd_execute_render_gmem_supported(device, recorded->render)) {
+               if (debug)
+                  fprintf(stderr, "RADISH_ASYNC_SYNC_SKIP indirect-gmem\n");
+               return false;
+            }
          }
       }
    }
@@ -1315,11 +1322,24 @@ rd_export_waits(struct rd_device *device, const struct vk_queue_submit *submit,
    return VK_SUCCESS;
 }
 
+/* A GPU fault must not be masked by a signaled out-fence: the sync_file
+ * becomes signaled even when the work faulted, so re-check the fault
+ * counter (baseline taken at device creation) before importing. */
+static bool
+rd_device_faulted(struct rd_device *device)
+{
+   uint64_t faults = 0;
+   return fd_pipe_get_param(device->pipe, FD_CTX_FAULTS, &faults) ||
+      faults != device->faults;
+}
+
 static VkResult
 rd_signal_submit_fence(struct rd_device *device, struct rd_submit_window *window,
                       uint32_t signal_count, const struct vk_sync_signal *signals)
 {
    struct fd_fence *fence = window->pending[window->count - 1].fence;
+   if (rd_device_faulted(device))
+      return VK_ERROR_DEVICE_LOST;
    uint32_t imported = 0;
    if (fence->use_fence_fd && fence->fence_fd >= 0) {
       for (; imported < signal_count; imported++) {

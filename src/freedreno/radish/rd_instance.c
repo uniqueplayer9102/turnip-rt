@@ -420,6 +420,16 @@ rd_try_create_physical(struct vk_instance *instance, drmDevicePtr drm,
    extensions.KHR_external_semaphore_fd = sync_file;
    extensions.KHR_timeline_semaphore = timeline;
    extensions.EXT_multi_draw = rd_graphics_enabled();
+   /* Staged for on-device validation, not default advertisement. The common
+    * runtime owns framebuffer creation and lowers begin-time attachment views
+    * to our existing dynamic-rendering path. Keep API 1.1 and require graphics.
+    */
+   /* Explicit byte offsets survive UBO->SSBO lowering in compute and graphics.
+    * Keep advertisement experimental until the Adreno readback probe passes. */
+   extensions.KHR_uniform_buffer_standard_layout =
+      debug_get_bool_option("RADISH_UNIFORM_BUFFER_STANDARD_LAYOUT", false);
+   extensions.KHR_imageless_framebuffer = rd_graphics_enabled() &&
+      debug_get_bool_option("RADISH_IMAGELESS_FRAMEBUFFER", false);
    properties.maxTimelineSemaphoreValueDifference = timeline ? UINT64_MAX : 0;
    const struct vk_features features = { .pipelineStatisticsQuery = false, .robustBufferAccess = true,
       .samplerYcbcrConversion = true,
@@ -440,6 +450,8 @@ rd_try_create_physical(struct vk_instance *instance, drmDevicePtr drm,
       .memoryPriority = true,
       .synchronization2 = true,
       .multiview = true, .occlusionQueryPrecise = true, .hostQueryReset = true,
+      .uniformBufferStandardLayout = extensions.KHR_uniform_buffer_standard_layout,
+      .imagelessFramebuffer = extensions.KHR_imageless_framebuffer,
       .multiDraw = rd_graphics_enabled(),
       .multiDrawIndirect = rd_graphics_enabled(),
       .drawIndirectFirstInstance = rd_graphics_enabled(),

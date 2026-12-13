@@ -137,9 +137,11 @@ int main(void)
    assert(flush_count == flushes_before + 1 && last_address == storage + 128 && last_size == 64);
    assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_SUCCESS);
    assert(invalidate_count == 1 && last_address == storage + 128 && last_size == 64);
+   /* Invalidation must not wait on the whole BO: the application is
+    * responsible for synchronizing the invalidated range. */
    prep_result = -1;
-   assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_ERROR_DEVICE_LOST);
-   assert(last_prep_flags == FD_BO_PREP_READ && invalidate_count == 1);
+   assert(rd_InvalidateMappedMemoryRanges(d, 1, &range) == VK_SUCCESS);
+   assert(invalidate_count == 2);
    assert(memory.map == storage && memory.map_end == 192);
    prep_result = 0;
    range.size = 0;

@@ -54,9 +54,8 @@ rd_AllocateMemory(VkDevice handle, const VkMemoryAllocateInfo *info,
       uint32_t gem_handle;
       int fd = fd_device_fd(device->fd);
       if (!msm_common_gem_new(fd, size, MSM_BO_CACHED, &gem_handle)) {
+         /* fd_bo_from_handle() closes the GEM handle itself on failure. */
          memory->bo = fd_bo_from_handle(device->fd, gem_handle, size);
-         if (!memory->bo)
-            msm_common_gem_close(fd, gem_handle);
       }
    } else {
       const struct wsi_memory_allocate_info *wsi_info =
@@ -201,6 +200,7 @@ rd_InvalidateMappedMemoryRanges(VkDevice handle, uint32_t count,
                                 const VkMappedMemoryRange *ranges)
 {
    VK_FROM_HANDLE(rd_device, device, handle);
+   (void)device;
    if (count && !ranges)
       return VK_ERROR_MEMORY_MAP_FAILED;
    for (uint32_t i = 0; i < count; i++) {
@@ -210,8 +210,8 @@ rd_InvalidateMappedMemoryRanges(VkDevice handle, uint32_t count,
          return VK_ERROR_MEMORY_MAP_FAILED;
       if (!memory->cached)
          continue;
-      if (fd_bo_cpu_prep(memory->bo, device->pipe, FD_BO_PREP_READ))
-         return VK_ERROR_DEVICE_LOST;
+      /* The application synchronizes the range being invalidated. Waiting on
+       * every fence of the BO here would block on unrelated ranges. */
       util_flush_inval_range((uint8_t *)memory->map + ranges[i].offset, size);
    }
    __sync_synchronize();

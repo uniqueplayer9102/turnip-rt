@@ -32,5 +32,17 @@ int main(void)
    /* A late overflowing pipe must not be hidden by earlier valid pipes. */
    counts[15] = 0x20000 - 32;
    assert(!rd_gmem_vsc_counts_valid(pipes, counts));
+   uint32_t overflow, missing;
+   counts[0] = UINT32_MAX;
+   rd_gmem_vsc_count_masks(0xffff, counts, &overflow, &missing);
+   assert(overflow == (1u << 15) && missing == 1);
+   rd_gmem_vsc_count_masks(0, counts, &overflow, &missing);
+   assert(!overflow && !missing);
+   counts[0] = 0x20000 - 33;
+   rd_gmem_vsc_count_masks(1, counts, &overflow, &missing);
+   assert(!overflow && !missing);
+   counts[0]++;
+   rd_gmem_vsc_count_masks(1, counts, &overflow, &missing);
+   assert(overflow == 1 && !missing);
    return 0;
 }

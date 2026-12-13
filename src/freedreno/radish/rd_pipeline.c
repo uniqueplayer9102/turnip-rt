@@ -190,12 +190,7 @@ rd_lower_intrinsic(nir_builder *b, nir_intrinsic_instr *intr, void *data)
       break;
    }
    case nir_intrinsic_load_ubo:
-      replacement = nir_load_ssbo(b, intr->num_components, intr->def.bit_size,
-         intr->src[0].ssa, intr->src[1].ssa,
-         .access = nir_intrinsic_access(intr),
-         .align_mul = nir_intrinsic_align_mul(intr),
-         .align_offset = nir_intrinsic_align_offset(intr));
-      break;
+      return rd_nir_lower_ubo_load(b, intr, NULL);
    case nir_intrinsic_load_push_constant:
       replacement = nir_load_const_ir3(b, intr->num_components, intr->def.bit_size,
          nir_ushr_imm(b, intr->src[0].ssa, 2), .base = nir_intrinsic_base(intr) / 4);

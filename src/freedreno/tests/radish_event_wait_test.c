@@ -72,20 +72,25 @@ static void check(bool inside, bool inherited, bool local_set, bool reset, unsig
       rd_record_event(&cmd, RD_CMD_EVENT_RESET, events[0]);
    unsigned before = util_dynarray_num_elements(&cmd.commands, struct rd_command);
    rd_CmdWaitEvents2((VkCommandBuffer)(uintptr_t)&cmd, count, events, infos);
-   bool accepted = !inherited && (!inside || (local_set && !reset));
+   /* A local RESET always blocks hoisting. With no local SET before the
+    * render, the matching SET may be in an earlier command buffer. */
+   bool accepted = !inherited && (!inside || !reset);
    assert((cmd.vk.record_result == VK_SUCCESS) == accepted);
    struct rd_command *commands = cmd.commands.data;
    if (!accepted) {
       assert(util_dynarray_num_elements(&cmd.commands, struct rd_command) == before);
    } else if (inside) {
+      unsigned base = local_set ? count : 0;
+      if (local_set)
+         for (unsigned i = 0; i < count; i++)
+            assert(commands[i].type == RD_CMD_EVENT_SET);
       for (unsigned i = 0; i < count; i++) {
-         assert(commands[i].type == RD_CMD_EVENT_SET);
-         assert(commands[count + i].type == RD_CMD_EVENT_WAIT);
-         assert(commands[count + i].event.event == &event[i]);
+         assert(commands[base + i].type == RD_CMD_EVENT_WAIT);
+         assert(commands[base + i].event.event == &event[i]);
       }
        for (unsigned i = 0; i < count; i++)
-          assert(commands[2 * count + i].type == RD_CMD_BARRIER);
-       assert(commands[3 * count].type == RD_CMD_RENDER);
+          assert(commands[base + count + i].type == RD_CMD_BARRIER);
+       assert(commands[base + 2 * count].type == RD_CMD_RENDER);
       assert(render.trailing_barrier);
    } else {
       assert(commands[before].type == RD_CMD_EVENT_WAIT);
@@ -98,7 +103,10 @@ int main(void)
    check(true, false, true, false, 1);
    check(true, false, true, false, 2);
    check(true, false, true, false, 3);
+   /* No local SET: trust an earlier command buffer in submission order. */
    check(true, false, false, false, 1);
+   /* A local RESET without a preceding SET still blocks hoisting. */
+   check(true, false, false, true, 1);
    check(true, false, true, true, 1);
    check(false, true, true, false, 1);
    check(false, false, false, false, 2);

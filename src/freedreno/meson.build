@@ -108,6 +108,21 @@ if with_radish_vk
     depends : libvulkan_radish,
     suite : ['freedreno', 'radish'],
   )
+  ubo_layout_test = executable('radish-ubo-layout-test',
+    files('tests/radish_ubo_layout_test.c', 'radish/rd_nir_ubo.c'),
+    include_directories : [inc_freedreno, inc_include, inc_src],
+    dependencies : [idep_vtn, idep_nir],
+    link_with : libfreedreno_ir3,
+    build_by_default : false,
+  )
+  test('radish-ubo-layout', prog_python,
+    args : [files('tests/radish_ubo_layout_test.py'), '--test', ubo_layout_test],
+    suite : ['freedreno', 'radish'],
+  )
+  test('radish-ubo-layout-runner', prog_python,
+    args : files('tests/radish_ubo_layout_runner_test.py'),
+    suite : ['freedreno', 'radish'],
+  )
   test('radish-shader-info',
     executable('radish-shader-info-test',
       files('tests/radish_shader_info_test.c'),
@@ -115,6 +130,25 @@ if with_radish_vk
       dependencies : [idep_vtn, idep_nir],
       build_by_default : false,
     ),
+    suite : ['freedreno', 'radish'],
+  )
+  test('radish-imageless-runtime',
+    executable('radish-imageless-runtime-test',
+      files('tests/radish_imageless_runtime_test.c'),
+      include_directories : [inc_include, inc_src],
+      dependencies : [idep_vulkan_runtime, idep_vulkan_util, idep_mesautil],
+      build_by_default : false,
+    ),
+    suite : ['freedreno', 'radish'],
+  )
+  test('radish-imageless-runner',
+    prog_python,
+    args : files('tests/radish_imageless_runner_test.py'),
+    suite : ['freedreno', 'radish'],
+  )
+  test('radish-imageless-extended-runner',
+    prog_python,
+    args : files('tests/radish_imageless_extended_runner_test.py'),
     suite : ['freedreno', 'radish'],
   )
   test('radish-map-dispatch',

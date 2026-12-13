@@ -38,6 +38,7 @@ void rd_destroy_pipeline_public(struct rd_device *device, struct rd_pipeline *pi
 
 DEBUG_GET_ONCE_BOOL_OPTION(gmem, "RADISH_GMEM", true)
 DEBUG_GET_ONCE_BOOL_OPTION(gmem_hw_binning, "RADISH_GMEM_HW_BINNING", false)
+DEBUG_GET_ONCE_BOOL_OPTION(gmem_hw_binning_debug, "RADISH_GMEM_HW_BINNING_DEBUG", false)
 DEBUG_GET_ONCE_BOOL_OPTION(gmem_cull, "RADISH_GMEM_CULL", true)
 DEBUG_GET_ONCE_BOOL_OPTION(gmem_viewport_reuse, "RADISH_GMEM_VIEWPORT_REUSE", true)
 DEBUG_GET_ONCE_BOOL_OPTION(gmem_dump, "RADISH_GMEM_DUMP", false)
@@ -3387,8 +3388,8 @@ static VkResult
 rd_execute_render_direct(struct rd_device *device, const struct rd_render *render,
                          struct rd_submit_window *window, const struct rd_render_batch *batch);
 
-static bool rd_execute_render_gmem_supported(struct rd_device *device,
-                                        const struct rd_render *render);
+bool rd_execute_render_gmem_supported(struct rd_device *device,
+                                      const struct rd_render *render);
 static VkResult rd_execute_render_gmem(struct rd_device *device,
                                        const struct rd_render *render,
                                        struct rd_submit_window *window);
@@ -4132,7 +4133,7 @@ rd_gmem_conversion_supported(const struct rd_render *render)
    return true;
 }
 
-static bool
+bool
 rd_execute_render_gmem_supported(struct rd_device *device,
                                  const struct rd_render *render)
 {
@@ -4637,6 +4638,31 @@ rd_gmem_vsc_counts_valid(const struct rd_vsc_pipe pipes[16], const uint32_t coun
    return true;
 }
 
+/* Debug-only metadata from the existing probe; no extra GPU work/readback. */
+struct rd_hw_binning_diag {
+   const char *reason;
+   bool probe, counts_valid;
+   uint32_t active, overflow, missing, counts[16];
+};
+
+static void
+rd_gmem_hw_binning_report(const struct rd_hw_binning_diag *diag, bool selected)
+{
+   if (!debug_get_option_gmem_hw_binning_debug())
+      return;
+   fprintf(stderr, "RADISH_GMEM_HW_BINNING version=1 requested=%u selected=%u reason=%s"
+           " probe=%u counts_valid=%u active=%u overflow=%u missing=%u counts=",
+           debug_get_option_gmem_hw_binning(), selected, diag->reason,
+           diag->probe, diag->counts_valid, diag->active, diag->overflow, diag->missing);
+   if (!diag->counts_valid) {
+      fprintf(stderr, "none");
+   } else {
+      for (unsigned i = 0; i < 16; i++)
+         fprintf(stderr, "%s%u", i ? "," : "", diag->counts[i]);
+   }
+   fprintf(stderr, "\n");
+}
+
 /* The experimental path deliberately pays a CPU completion here: never
  * consume truncated visibility, and never use counts left by an earlier pass.
  * Record binning on its own submit so every resource BO belongs to that submit. */
@@ -4645,14 +4671,17 @@ rd_gmem_run_binning(struct rd_device *device, const struct rd_render *render,
                     const struct rd_gmem_draw_seg *segs, size_t nr_segs,
                     uint32_t width, uint32_t height,
                     uint32_t bin_w, uint32_t bin_h, const struct rd_vsc_pipe pipes[16],
-                    bool *hw_binning)
+                    bool *hw_binning, struct rd_hw_binning_diag *diag)
 {
    *hw_binning = false;
+   diag->reason = "drain_failed";
    VkResult result = rd_queue_drain_pending(device);
    if (result != VK_SUCCESS)
       return result;
+   diag->reason = "write_prep_failed";
    if (fd_bo_cpu_prep(device->vsc_size_bo, device->pipe, FD_BO_PREP_WRITE))
       return VK_SUCCESS;
+   diag->reason = "map_failed";
    uint32_t *counts = fd_bo_map(device->vsc_size_bo);
    if (!counts)
       return VK_SUCCESS;
@@ -4660,6 +4689,7 @@ rd_gmem_run_binning(struct rd_device *device, const struct rd_render *render,
       counts[i] = UINT32_MAX;
    __sync_synchronize();
 
+   diag->reason = "probe_alloc_failed";
    struct fd_submit *probe = fd_submit_new(device->pipe);
    if (!probe)
       return VK_SUCCESS;
@@ -4676,6 +4706,7 @@ rd_gmem_run_binning(struct rd_device *device, const struct rd_render *render,
       fd_submit_del(probe);
       return VK_SUCCESS;
    }
+   diag->reason = "bin_draw_failed";
    struct rd_gfx_program_cache cache = {0};
    for (size_t i = 0; i < nr_segs; i++) {
       /* Empty draws emit nothing in either pass; omitting them from both
@@ -4695,13 +4726,29 @@ rd_gmem_run_binning(struct rd_device *device, const struct rd_render *render,
                              bin_w, bin_h, pipes);
    fd_ringbuffer_del(bin_ring);
    rd_flush(device, ring);
+   diag->probe = true;
+   diag->reason = "probe_submit_failed";
    result = rd_finish_submit(device, probe, ring, NULL, NULL);
    if (result != VK_SUCCESS)
       return result;
+   diag->reason = "read_prep_failed";
    if (fd_bo_cpu_prep(device->vsc_size_bo, device->pipe, FD_BO_PREP_READ))
       return VK_SUCCESS;
    __sync_synchronize();
    *hw_binning = rd_gmem_vsc_counts_valid(pipes, counts);
+   diag->reason = *hw_binning ? "selected" : "invalid_counts";
+   if (debug_get_option_gmem_hw_binning_debug()) {
+      diag->counts_valid = true;
+      memcpy(diag->counts, counts, sizeof(diag->counts));
+      for (unsigned i = 0; i < 16; i++)
+         if (pipes[i].w && pipes[i].h)
+            diag->active |= 1u << i;
+      rd_gmem_vsc_count_masks(diag->active, diag->counts, &diag->overflow, &diag->missing);
+      if (diag->missing)
+         diag->reason = diag->overflow ? "overflow_missing_write" : "missing_write";
+      else if (diag->overflow)
+         diag->reason = "overflow";
+   }
    return VK_SUCCESS;
 }
 
@@ -4989,8 +5036,11 @@ rd_execute_render_gmem(struct rd_device *device, const struct rd_render *render,
 
    struct rd_gmem_layout l;
    if (!rd_gmem_layout_init(&l, image->texel_size, width, height,
-                             info, device->gmem_size))
+                             info, device->gmem_size)) {
+      const struct rd_hw_binning_diag diag = { .reason = "gmem_layout" };
+      rd_gmem_hw_binning_report(&diag, false);
       return rd_execute_render_direct(device, render, window, NULL);
+   }
 
    uint32_t nbins_x = DIV_ROUND_UP(width, l.bin_w);
    uint32_t nbins_y = DIV_ROUND_UP(height, l.bin_h);
@@ -5065,19 +5115,40 @@ rd_execute_render_gmem(struct rd_device *device, const struct rd_render *render,
    }
    struct rd_vsc_pipe vsc_pipes[16] = {0};
    uint32_t tpp_x = 0, tpp_y = 0, pipe_cols = 0;
-   bool hw_binning = debug_get_option_gmem_hw_binning() &&
-      nbins_x * nbins_y > 2 && minx == 0 && miny == 0 && nr_segs > 0 &&
-      rd_gmem_vsc_layout(vsc_pipes, nbins_x, nbins_y,
-                                                &tpp_x, &tpp_y, &pipe_cols);
+   struct rd_hw_binning_diag diag = { .reason = "disabled" };
+   bool hw_binning = false;
+   if (debug_get_option_gmem_hw_binning()) {
+      diag.reason = "too_few_tiles";
+      if (nbins_x * nbins_y > 2) {
+         diag.reason = "nonzero_origin";
+         if (minx == 0 && miny == 0) {
+            diag.reason = "no_draws";
+            if (nr_segs > 0) {
+               diag.reason = "vsc_layout";
+               hw_binning = rd_gmem_vsc_layout(vsc_pipes, nbins_x, nbins_y,
+                                               &tpp_x, &tpp_y, &pipe_cols);
+            }
+         }
+      }
+   }
    for (size_t i = 0; hw_binning && i < nr_segs; i++) {
       const struct rd_gfx_pipeline *gfx = segs[i].draw->pipeline->gfx;
-      if (!gfx->vs_binning.bo || !gfx->vs.v->has_no_side_effects ||
-          !rd_stage_resources_ready(gfx->vs.res, gfx->vs_binning.v,
-                                    segs[i].draw->descriptors[0]))
+      if (!gfx->vs_binning.bo) {
+         diag.reason = "binning_vs_unavailable";
          hw_binning = false;
+      } else if (!gfx->vs.v->has_no_side_effects) {
+         diag.reason = "vs_side_effects";
+         hw_binning = false;
+      } else if (!rd_stage_resources_ready(gfx->vs.res, gfx->vs_binning.v,
+                                            segs[i].draw->descriptors[0])) {
+         diag.reason = "vs_resources";
+         hw_binning = false;
+      }
    }
-   if (hw_binning)
+   if (hw_binning) {
+      diag.reason = "vsc_alloc_failed";
       hw_binning = rd_init_vsc(device);
+   }
 
    rd_gfx_restore(ring, device);
    /* bisect probe: honored only when RADISH_GMEM_STOP is set to a stage
@@ -5101,8 +5172,9 @@ rd_execute_render_gmem(struct rd_device *device, const struct rd_render *render,
    RD_GMEM_STAGE(gmem_mode)
    if (hw_binning) {
       result = rd_gmem_run_binning(device, render, segs, nr_segs, width, height,
-                                    l.bin_w, l.bin_h, vsc_pipes, &hw_binning);
+                                    l.bin_w, l.bin_h, vsc_pipes, &hw_binning, &diag);
       if (result != VK_SUCCESS) {
+         rd_gmem_hw_binning_report(&diag, false);
          fd_ringbuffer_del(draw_ring);
          free(segs);
          fd_ringbuffer_del(ring);
@@ -5116,6 +5188,7 @@ rd_execute_render_gmem(struct rd_device *device, const struct rd_render *render,
       struct fd_ringbuffer *consumer = fd_submit_new_ringbuffer(submit, 0,
          FD_RINGBUFFER_GROWABLE);
       if (!consumer) {
+         diag.reason = "consumer_alloc_failed";
          hw_binning = false;
       } else {
          program_cache = (struct rd_gfx_program_cache) { .use_visibility = true };
@@ -5125,6 +5198,8 @@ rd_execute_render_gmem(struct rd_device *device, const struct rd_render *render,
                continue;
             if (!rd_gfx_draw(consumer, device, render, segs[i].draw, &program_cache,
                               true, UINT32_MAX, false)) {
+               diag.reason = "consumer_draw_failed";
+               rd_gmem_hw_binning_report(&diag, false);
                fd_ringbuffer_del(consumer);
                fd_ringbuffer_del(draw_ring);
                free(segs);
@@ -5141,6 +5216,8 @@ rd_execute_render_gmem(struct rd_device *device, const struct rd_render *render,
       cull = false;
       viewport_reuse = false;
    }
+
+   rd_gmem_hw_binning_report(&diag, hw_binning);
 
    /* tile init: GMEM render mode, one MRT in on-chip memory */
    OUT_PKT7(ring, CP_SKIP_IB2_ENABLE_GLOBAL, 1);

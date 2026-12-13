@@ -1488,6 +1488,13 @@ vk_common_QueueWaitIdle(VkQueue _queue)
    result = vk_sync_wait(queue->base.device, sync, 0,
                          VK_SYNC_WAIT_COMPLETE, UINT64_MAX);
 
+   /* The signal submit was queued on the worker thread, which alone
+    * owns the payload until the pop broadcast; destroying here would
+    * free it under the worker.  Drain first so the worker has
+    * unlinked and freed the submit, then release exactly once. */
+   if (queue->submit.mode == VK_QUEUE_SUBMIT_MODE_THREADED)
+      result = vk_queue_drain(queue) != VK_SUCCESS ?
+         VK_ERROR_DEVICE_LOST : result;
    vk_sync_destroy(queue->base.device, sync);
 
    VkResult device_status = vk_device_check_status(queue->base.device);

@@ -1,0 +1,47 @@
+#version 450
+#extension GL_EXT_scalar_block_layout : require
+#ifndef UBO_LAYOUT
+#define UBO_LAYOUT std430
+#endif
+layout(local_size_x=1) in;
+struct Inner { uint a[2]; uvec2 b[2]; };
+layout(UBO_LAYOUT,set=0,binding=0) uniform Input {
+   uint scalar[4];
+   uvec2 pairs[3];
+   Inner nested[2];
+   layout(column_major) mat2 columns;
+   layout(row_major) mat2 rows;
+} input_data;
+layout(std430,set=0,binding=1) buffer Output { uint values[]; } output_data;
+void main() {
+   output_data.values[0]=input_data.scalar[0];
+   output_data.values[1]=input_data.scalar[1];
+   output_data.values[2]=input_data.scalar[2];
+   output_data.values[3]=input_data.scalar[3];
+   output_data.values[4]=input_data.pairs[0][0];
+   output_data.values[5]=input_data.pairs[0][1];
+   output_data.values[6]=input_data.pairs[1][0];
+   output_data.values[7]=input_data.pairs[1][1];
+   output_data.values[8]=input_data.pairs[2][0];
+   output_data.values[9]=input_data.pairs[2][1];
+   output_data.values[10]=input_data.nested[0].a[0];
+   output_data.values[11]=input_data.nested[0].a[1];
+   output_data.values[12]=input_data.nested[0].b[0][0];
+   output_data.values[13]=input_data.nested[0].b[0][1];
+   output_data.values[14]=input_data.nested[0].b[1][0];
+   output_data.values[15]=input_data.nested[0].b[1][1];
+   output_data.values[16]=input_data.nested[1].a[0];
+   output_data.values[17]=input_data.nested[1].a[1];
+   output_data.values[18]=input_data.nested[1].b[0][0];
+   output_data.values[19]=input_data.nested[1].b[0][1];
+   output_data.values[20]=input_data.nested[1].b[1][0];
+   output_data.values[21]=input_data.nested[1].b[1][1];
+   output_data.values[22]=floatBitsToUint(input_data.columns[0][0]);
+   output_data.values[23]=floatBitsToUint(input_data.columns[0][1]);
+   output_data.values[24]=floatBitsToUint(input_data.columns[1][0]);
+   output_data.values[25]=floatBitsToUint(input_data.columns[1][1]);
+   output_data.values[26]=floatBitsToUint(input_data.rows[0][0]);
+   output_data.values[27]=floatBitsToUint(input_data.rows[0][1]);
+   output_data.values[28]=floatBitsToUint(input_data.rows[1][0]);
+   output_data.values[29]=floatBitsToUint(input_data.rows[1][1]);
+}

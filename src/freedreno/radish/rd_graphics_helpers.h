@@ -18,6 +18,22 @@
 #include <stdbool.h>
 #include <string.h>
 
+/* Classify only active VSC pipes. Poison is a missing write, not overflow. */
+static void
+rd_gmem_vsc_count_masks(uint32_t active, const uint32_t counts[16],
+                        uint32_t *overflow, uint32_t *missing)
+{
+   *overflow = *missing = 0;
+   for (unsigned i = 0; i < 16; i++) {
+      if (!(active & (1u << i)))
+         continue;
+      if (counts[i] == UINT32_MAX)
+         *missing |= 1u << i;
+      else if (counts[i] >= 0x20000 - 32)
+         *overflow |= 1u << i;
+   }
+}
+
 static bool
 rd_attachment_ops_supported(VkAttachmentLoadOp load, VkAttachmentStoreOp store,
                             bool depth_stencil)

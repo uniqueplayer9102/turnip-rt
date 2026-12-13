@@ -150,20 +150,23 @@ rd_CmdWaitEvents2(VkCommandBuffer handle, uint32_t count,
          rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
          return;
       }
-      /* Hoisting is safe only when the last local state change was a SET
-       * before this render. Do not guess about signals in another command
-       * buffer, or move a wait ahead of a state change inside the batch. */
+      /* Hoisting is safe when the last local state change was a SET before
+       * this render. With no local state change, the matching SET may legally
+       * come from an earlier command buffer in submission order, so trust the
+       * application there. Never move a wait ahead of a local state change. */
       for (uint32_t i = 0; i < count; i++) {
          VK_FROM_HANDLE(rd_event, event, events[i]);
-         bool set_before_render = false;
+         bool any_local_change = false, set_before_render = false;
          index = 0;
          util_dynarray_foreach(&command->commands, struct rd_command, recorded) {
             if ((recorded->type == RD_CMD_EVENT_SET || recorded->type == RD_CMD_EVENT_RESET) &&
-                recorded->event.event == event)
+                recorded->event.event == event) {
+               any_local_change = true;
                set_before_render = recorded->type == RD_CMD_EVENT_SET && index < render_index;
+            }
             index++;
          }
-         if (!event || !set_before_render) {
+         if (!event || (any_local_change && !set_before_render)) {
             rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
             return;
          }

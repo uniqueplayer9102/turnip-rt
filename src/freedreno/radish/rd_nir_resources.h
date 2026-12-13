@@ -5,6 +5,10 @@
 #include <stdint.h>
 #include <vulkan/vulkan_core.h>
 
+struct nir_builder;
+struct nir_intrinsic_instr;
+bool rd_nir_lower_ubo_load(struct nir_builder *b, struct nir_intrinsic_instr *intr, void *data);
+
 struct nir_shader;
 
 struct rd_nir_resource_binding {

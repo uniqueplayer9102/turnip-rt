@@ -114,6 +114,7 @@ values; a running compositor can also be switched to bypass with a marker file
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `RADISH_GRAPHICS` | `1` | expose the graphics queue family |
+| `RADISH_IMAGELESS_FRAMEBUFFER` | `0` | experimental graphics-only advertisement of `VK_KHR_imageless_framebuffer` and its feature; uses common-runtime begin-time attachment views; Vulkan stays at 1.1. See `src/freedreno/tests/radish_imageless_validation.md` for validation and limitations |
 | `RADISH_DEBUG` | unset | broader pipeline/debug output |
 | `RADISH_DEBUG_ERRORS` | `0` | log validation failures; print GMEM size/base at device creation |
 | `RADISH_DEBUG_QUERIES` | `0` | log query activity |
@@ -140,6 +141,7 @@ only after their submits retire.
 | `RADISH_GMEM` | `1` | use the GMEM tiled path for eligible passes; `0` forces bypass |
 | `RADISH_GMEM_MIN_DRAWS` | `4` | minimum draw count for a pass to take GMEM |
 | `RADISH_GMEM_HW_BINNING` | `0` | experimental A5xx hardware visibility binning for eligible color-only GMEM passes; lazily allocates VSC buffers, completes binning and checks pipe counts before consuming visibility; unsupported layouts, upload/allocation failures or overflow use normal GMEM replay; disables software tile/draw culling while active |
+| `RADISH_GMEM_HW_BINNING_DEBUG` | `0` | log structured per-render HW selection/fallback reasons and existing probe VSC counts, overflow/missing-write masks; no extra GPU synchronization, allocation or readback; no GPU addresses or shader/user contents |
 | `RADISH_GMEM_CULL` | `1` | skip draws whose scissor bounds miss a tile |
 | `RADISH_GMEM_VIEWPORT_REUSE` | `1` | carry viewport state across tiles (requires cull) |
 | `RADISH_GMEM_DUMP` | `0` | print tile layout and cull/viewport counters per GMEM render |
@@ -262,6 +264,78 @@ and diagnostics-free comparisons.
 | `RADISH_SW_TEXEL_FETCH` | `0` | force the software texture-sampling fallback |
 | `RADISH_GTK_YCBCR_COMPAT` | `0` | relaxed layout compatibility for GTK YCbCr descriptor sets |
 | `RADISH_A506_RB_DP2_WORKAROUND` | `1` | A506 RB depth-plane errata workaround |
+
+### On-device hardware-binning regression
+
+`src/freedreno/tests/radish_hw_binning_probe.{c,vert,frag}` and
+`radish_hw_binning_test.py` provide a standalone, real Vulkan GPU-readback test.
+The runner starts **two fresh processes**, with `RADISH_GMEM_HW_BINNING=0` and
+`=1` (environment options are cached). It rejects non-Radish devices and
+requires four RGBA8 GMEM layout diagnostics per process, each with more than
+two tiles; a sysmem bypass cannot masquerade as GMEM coverage. The runner uses
+an isolated, nonexistent bypass-marker path without changing the compositor's
+marker or installing/modifying an ICD.
+
+Each process renders four 1024x768 frames: indexed/nonindexed draws crossed
+with regular/primitive-heavy workloads. Every frame includes disjoint scissor
+rectangles with descriptor state A → B → B (the last B is reused without a
+rebind), zero-width and zero-height scissors between visible draws, clear-only
+gaps, and a visible 2x2 origin anchor. The indexed draws exercise a nonzero
+index-buffer offset, `firstIndex`, and negative `vertexOffset`. The heavy
+frames repeat small geometry at the origin, concentrating primitive/VSC
+pressure without full-surface overdraw; the stress pixels are not overwritten
+by later draws. Every pixel must match an exact CPU RGBA8 reference, and the
+four raw readbacks must also be byte-identical between off/on processes.
+The runner enables `RADISH_GMEM_HW_BINNING_DEBUG=1` and separately reports
+pixel correctness, actual HW-selected renders, observed overflow, and missing
+VSC count writes. `--require-hw-binning` and `--require-overflow` fail unmet
+coverage (including unsupported/incomplete diagnostics). Old drivers without
+these diagnostics can provide only a pixel-only result; HW selection remains
+unknown. A missing write (`UINT32_MAX`) is not reported as overflow. Debugging
+uses existing probe results and does not change eligibility or GPU work.
+Device errors, wrong pixels, timeouts, missing completion, and truncated
+readbacks are failures. Explicit missing Radish/format/GMEM availability is
+reported as `SKIP/UNSUPPORTED` with exit status 77, not a passing GPU test.
+
+Host compile/staging (requires a C compiler, Vulkan headers/loader and a GLSL
+compiler; repository headers are included automatically):
+
+```sh
+python3 src/freedreno/tests/radish_hw_binning_test.py \
+  --compile-only --glslc "glslangValidator -V" \
+  --output-directory /tmp/radish-hw-binning-stage
+python3 src/freedreno/tests/radish_hw_binning_runner_test.py
+```
+
+If only a versioned loader is installed, use
+`--vulkan-library /usr/lib/x86_64-linux-gnu/libvulkan.so.1` instead of the default
+`-lvulkan`. `--include`, `--cc`, and `--vulkan-library` can select target headers,
+compiler, and loader. Copy the staged `vert.spv` and `frag.spv` to the phone,
+then compile the probe with the phone's C compiler and run against the staged
+Radish ICD (whose `library_path` must point to the built Radish library):
+
+```sh
+python3 src/freedreno/tests/radish_hw_binning_test.py \
+  --shader-directory /path/to/radish-hw-binning-stage \
+  --icd-json /path/to/staged/radish_icd.aarch64.json \
+  --output-directory /tmp/radish-hw-binning-results \
+  --stress-primitives 262144 --timeout 180
+```
+
+The retained `hw-0.rgba` and `hw-1.rgba` files each contain four consecutive,
+tightly packed 1024x768 RGBA8 frames. Increasing `--stress-primitives` (even,
+2–2000000) increases primitive pressure; it may also exceed device watchdog
+budgets. Do not treat a timeout/device loss as an unsupported result.
+
+**Validation limits:** pixel equality alone does not establish HW selection or
+overflow coverage. Version-1 debug diagnostics prove selection only when
+`selected=1`; active-pipe counts at the capacity limit prove overflow, whereas
+poisoned counts indicate missing writes. Missing/partial diagnostics remain an
+incomplete pixel-only result, and unmet required coverage is a failure. This
+probe and its GPU-free runner contracts are host-validated; these diagnostics
+have not yet been exercised on Adreno by this change. Neither this hardware test
+nor its compile step is added to `radish-check.sh` or the Meson host gate.
+The new test code was AI-generated.
 
 ### GMEM eligibility and the bypass marker
 

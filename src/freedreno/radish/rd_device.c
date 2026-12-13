@@ -20,6 +20,17 @@ rd_device_get_timestamp(struct vk_device *vk_device, uint64_t *timestamp)
       VK_SUCCESS : VK_ERROR_UNKNOWN;
 }
 
+static VkResult
+rd_device_check_status(struct vk_device *vk_device)
+{
+   struct rd_device *device = container_of(vk_device, struct rd_device, vk);
+   uint64_t faults = 0;
+   if (fd_pipe_get_param(device->pipe, FD_CTX_FAULTS, &faults) ||
+       faults != device->faults)
+      return vk_device_set_lost(vk_device, "Radish GPU fault detected");
+   return VK_SUCCESS;
+}
+
 void
 rd_wake_device_waiters(struct vk_device *device)
 {
@@ -215,6 +226,7 @@ rd_CreateDevice(VkPhysicalDevice handle, const VkDeviceCreateInfo *info,
       return result;
    }
    device->vk.get_timestamp = rd_device_get_timestamp;
+   device->vk.check_status = rd_device_check_status;
    bool queue_initialized = false, meta_initialized = false;
    const char *marker = debug_get_option("RADISH_GMEM_DISABLE_FILE", NULL);
    if (marker) {

@@ -113,7 +113,12 @@ static int fd_device_fd(void *fd) { return fd == (void *)(uintptr_t)5 ? 5 : -1; 
 static struct fd_bo *fd_bo_from_handle(void *fd, uint32_t handle, uint32_t size)
 {
    assert(fd == (void *)(uintptr_t)5 && handle == 77 && size == sizeof(mapping));
-   return from_handle_fails ? NULL : &bo;
+   if (from_handle_fails) {
+      /* Match freedreno_bo.c: the callee closes the GEM handle on failure. */
+      msm_common_gem_close((int)(uintptr_t)fd, handle);
+      return NULL;
+   }
+   return &bo;
 }
 
 static struct fd_bo *fd_bo_new(void *fd, uint32_t size, unsigned flags, const char *name)
