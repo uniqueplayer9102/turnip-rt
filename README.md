@@ -507,7 +507,8 @@ unsupported hardware state:
   (`can_defer` / async-sync window), so they drain for CPU ordering instead
   of being hoisted.
 - Vertex storage-image reads support ordinary, non-array 2D images via the
-  texture path. Writes/atomics, size queries, coherent or volatile reads, other
+  texture path, and `imageSize()` queries those images through the vertex
+  image-dimension constants. Writes/atomics, coherent or volatile reads, other
   dimensions, and unsupported shader stages remain rejected; vertex IBO state and the
   additional texture coordinate/descriptor cases are not yet validated.
 - Sampled array and cube-array images whose layer pitch cannot be encoded by

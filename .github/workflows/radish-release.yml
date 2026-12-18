@@ -28,6 +28,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config ninja-build flex bison \
+            glslang-tools \
             libdrm-dev libwayland-dev wayland-protocols libzstd-dev zlib1g-dev \
             python3-venv
           python3 -m venv "$RUNNER_TEMP/radish-venv"

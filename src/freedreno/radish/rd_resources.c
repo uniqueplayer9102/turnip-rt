@@ -760,6 +760,19 @@ rd_emit_image_constants(struct fd_ringbuffer *ring,
                               SB4_CS_SHADER);
 }
 
+/* Vertex imageSize() reads per-image dimensions from the const file
+ * (IR3_CONST_ALLOC_IMAGE_DIMS), so the VS stage needs the same constants
+ * the fragment and compute paths upload. */
+void
+rd_emit_stage_image_constants(struct fd_ringbuffer *ring,
+                              const struct rd_pipeline *stage,
+                              const struct ir3_shader_variant *v,
+                              const struct rd_descriptor *descriptors,
+                              enum a4xx_state_block sb)
+{
+   rd_emit_image_constants_sb(ring, stage, v, descriptors, false, sb);
+}
+
 static bool
 rd_mapping_descriptor(const struct rd_pipeline *stage, uint32_t resource, uint32_t *slot)
 {
