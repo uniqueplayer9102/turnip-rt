@@ -62,6 +62,26 @@ check(unsigned access, bool store, bool atomic, enum glsl_sampler_dim dim, bool 
    ralloc_free(b.shader);
 }
 
+static void
+check_size(enum glsl_sampler_dim dim, bool array)
+{
+   const nir_shader_compiler_options options = {0};
+   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, &options, "vertex image size");
+   nir_variable *var = nir_variable_create(b.shader, nir_var_image,
+      glsl_image_type(dim, array, GLSL_TYPE_UINT), "image");
+   var->data.image.format = PIPE_FORMAT_R32_UINT;
+   nir_def *deref = &nir_build_deref_var(&b, var)->def;
+   nir_image_deref_size(&b, 4, 32, deref, nir_imm_int(&b, 0),
+      .image_dim = dim, .image_array = array,
+      .format = PIPE_FORMAT_R32_UINT, .access = 0);
+   struct rd_nir_resource_usage usage;
+   assert(rd_nir_lower_compute_resources(b.shader, resolve, NULL, &usage));
+   assert(usage.image_count == 1 && usage.images == 1);
+   assert(usage.image_writes == 0);
+   assert(usage.image_unsupported_vertex == (unsigned)(dim != GLSL_SAMPLER_DIM_2D || array));
+   ralloc_free(b.shader);
+}
+
 int main(void)
 {
    glsl_type_singleton_init_or_ref();
@@ -74,6 +94,9 @@ int main(void)
    check(ACCESS_ATOMIC, false, false, GLSL_SAMPLER_DIM_2D, false);
    check(0, false, false, GLSL_SAMPLER_DIM_2D, true);
    check(0, false, false, GLSL_SAMPLER_DIM_3D, false);
+   check_size(GLSL_SAMPLER_DIM_2D, false);
+   check_size(GLSL_SAMPLER_DIM_2D, true);
+   check_size(GLSL_SAMPLER_DIM_3D, false);
    glsl_type_singleton_decref();
    return 0;
 }

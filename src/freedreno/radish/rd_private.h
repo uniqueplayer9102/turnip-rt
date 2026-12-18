@@ -577,6 +577,11 @@ void rd_emit_stage_ibos(struct rd_device *device, struct fd_ringbuffer *ring,
                         const struct rd_descriptor *descriptors);
 void rd_emit_shader_resources(struct rd_device *device, struct fd_ringbuffer *ring,
                               const struct rd_dispatch *dispatch);
+void rd_emit_stage_image_constants(struct fd_ringbuffer *ring,
+                                   const struct rd_pipeline *stage,
+                                   const struct ir3_shader_variant *v,
+                                   const struct rd_descriptor *descriptors,
+                                   enum a4xx_state_block sb);
 void rd_emit_image_constants(struct fd_ringbuffer *ring,
                              const struct rd_dispatch *dispatch);
 VkResult rd_queue_submit(struct vk_queue *queue, struct vk_queue_submit *submit);

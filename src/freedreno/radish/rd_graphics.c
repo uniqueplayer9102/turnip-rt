@@ -491,6 +491,7 @@ rd_gfx_compile(struct rd_device *device, struct rd_pipeline *pipeline,
    struct ir3_shader_options options = {
       .nir_options.disable_optimizations = flags & VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT,
        .nir_options.a5xx_raw_global_loads = true,
+       .nir_options.a5xx_image_size_consts = true,
        .nir_options.a5xx_ssbo_size_consts = true,
       .api_wavesize = IR3_SINGLE_ONLY,
       .real_wavesize = fragment ? rd_fragment_wavesize() : IR3_SINGLE_ONLY,
@@ -2910,6 +2911,9 @@ rd_gfx_draw(struct fd_ringbuffer *ring, struct rd_device *device,
       rd_emit_stage_textures(device, ring, SB4_VS_TEX, vres,
                              binning ? gfx->vs_binning.v : gfx->vs.v,
                              draw->descriptors[0], UINT32_MAX);
+      rd_emit_stage_image_constants(ring, vres,
+                                    binning ? gfx->vs_binning.v : gfx->vs.v,
+                                    draw->descriptors[0], SB4_VS_SHADER);
       if (!binning)
          rd_emit_stage_textures(device, ring, SB4_FS_TEX, fres, gfx->fs.v,
                                 draw->descriptors[1], gmem_input_slot);

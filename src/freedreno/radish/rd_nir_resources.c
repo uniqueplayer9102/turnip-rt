@@ -544,8 +544,7 @@ rd_lower_resource(nir_builder *b, nir_instr *instr, void *data)
     * Coherent/volatile/atomic access cannot use that cache safely. Other
     * dimensions need descriptor/coordinate handling not validated here. */
    if (state->vertex &&
-       (intr->intrinsic == nir_intrinsic_image_deref_size ||
-        dim != GLSL_SAMPLER_DIM_2D || nir_intrinsic_image_array(intr) ||
+       (dim != GLSL_SAMPLER_DIM_2D || nir_intrinsic_image_array(intr) ||
         (access && (nir_intrinsic_access(intr) &
                     (ACCESS_COHERENT | ACCESS_VOLATILE | ACCESS_ATOMIC)))))
       state->usage->image_unsupported_vertex |= image_bit;
