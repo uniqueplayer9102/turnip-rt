@@ -487,10 +487,12 @@ unsupported hardware state:
   vertex image-dimension constants. Writes, atomics, coherent/volatile access and
   unsupported shader stages remain rejected; vertex IBO state and the extra
   coordinate/descriptor cases are not yet validated.
-- Sampled array and cube-array images whose layer pitch cannot be encoded by
-  the native texture descriptor are rejected at image creation.
-  `RADISH_SW_TEXEL_FETCH` changes dispatch lowering only for images already
-  accepted by creation/import validation; it does not relax that pitch check.
+- Sampled array and cube-array images whose layer pitch will not fit the
+  native texture descriptor are rejected at image creation if the format is
+  compressed. Uncompressed ones are created now; compute reads them through the
+  software texel-fetch fallback, while graphics still rejects the draw. The
+  pitch limit itself still applies to anything that has to match the
+  descriptor, so `RADISH_SW_TEXEL_FETCH` is not a way around it.
 
 ## Related repository
 
