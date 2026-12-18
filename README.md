@@ -1,107 +1,83 @@
 # Radish
 
-Experimental **compute-first** Vulkan driver for Adreno 5xx, targeting on-device
-inference. Graphics support exists but is secondary; the GPU budget at run time is
+Experimental **compute-first** Vulkan driver for Adreno 5xx, aimed at on-device
+inference. Graphics works, but it is secondary — the runtime budget belongs to
 compute.
 
-This branch carries the radish driver work. The inherited turnip-rt ray-tracing
-spike is preserved on the [`old/main`](../../tree/old/main) branch.
+- Target: Adreno 506 (MSM8953) on the Xiaomi Redmi 5 Plus (`vince`)
+- Vulkan name: `Radish Adreno 506 (experimental compute)`
+- Lives in Mesa's turnip-rt tree; the old ray-tracing spike is on
+  [`old/main`](../../tree/old/main)
 
-Driver name as reported by Vulkan:
+## Layout
 
-```
-Radish Adreno 506 (experimental compute)
-```
+`src/freedreno/radish/` holds the driver. The pieces that matter most:
 
-## Source layout
+| File | Role |
+| --- | --- |
+| `rd_queue.c` | submits, submit window, GPU transfer dispatch |
+| `rd_graphics.c` | render execution: sysmem, GMEM, tiled depth/stencil |
+| `rd_image.c` | image layout, DRM modifiers, image transfers |
+| `rd_resources.c` | resource + sampler descriptor emission, image constants |
+| `rd_pipeline.c` | ir3 pipeline compilation (compute) |
+| `rd_command.c` | command buffer recording |
+| `rd_nir_resources.c` | resource lowering pass |
+| `rd_nir_sampling.c` | software sampling lowering |
+| `rd_memory.c` | BO allocation, dmabuf import/export |
+| `rd_event.c`, `rd_query.c`, `rd_wsi.c`, `rd_trace.c` | events, queries, WSI, tracing |
+| `rd_format.c/.h`, `rd_descriptor.c`, `rd_sampling.c/.h`, `rd_nir_robust.c`, `rd_transfer.c` | helpers |
 
-The driver lives in Mesa's turnip-rt tree:
-
-```
-src/freedreno/radish/
-    rd_private.h        shared structures and prototypes
-    rd_command.c        command buffer recording
-    rd_device.c         device creation, queue, GMEM query
-    rd_instance.c       physical device, extensions, DRM node properties
-    rd_pipeline.c       ir3 pipeline compilation
-    rd_pipeline_cache.cpp  pipeline cache
-    rd_graphics.c       render execution: sysmem (bypass), GMEM, tiled depth/stencil
-    rd_queue.c          submit sequencing, submit window, GPU transfer dispatch
-    rd_memory.c         BO allocation, dmabuf import/export
-    rd_image.c          image layout, DRM format modifiers, image transfers
-    rd_image.h          image/transfer structures
-    rd_resources.c      resource and sampler descriptor emission
-    rd_descriptor.c     descriptor sets
-    rd_sampling.c       software texture-sampling fallback preparation
-    rd_sampling.h       sampling key structures
-    rd_nir_resources.c  resource lowering pass
-    rd_nir_sampling.c   software sampling lowering pass
-    rd_nir_robust.c     bounds-check lowering pass
-    rd_transfer.c       buffer copies, fills, updates
-    rd_format.c         format translation tables
-    rd_format.h         format translation prototypes
-    rd_query.c          queries
-    rd_event.c          events
-    rd_wsi.c            WSI integration
-    rd_trace.c          GPU/CPU tracing
-    rd_trace.h          trace structures
-```
-
-Made-for reference, used throughout:
+Reference sources (not part of radish):
 
 ```
-src/gallium/drivers/freedreno/a5xx/    fd5_emit.c, fd5_gmem.c, fd5_program.c
+src/gallium/drivers/freedreno/a5xx/     fd5_emit.c, fd5_gmem.c, fd5_program.c
 src/freedreno/common/                   fd5_hw.h register defines
 src/freedreno/registers/adreno/a5xx.xml register semantics
 ```
 
-## Extension support and validation limits
+## Validation status
 
-The experimental driver advertises `VK_EXT_debug_utils`, `VK_KHR_map_memory2`,
-`VK_KHR_shader_non_semantic_info`, `VK_KHR_shader_expect_assume`, and
-`VK_EXT_subgroup_size_control`. Debug messenger dispatch is host-tested;
-debug-utils labels still require A506 hardware validation. Mapping (including
-cache maintenance), vertex storage-image reads, and full-subgroup behavior also
-require A506 hardware validation. Vertex storage-image writes/unsupported image
-operations are rejected; subgroup size control is compute-only with API size 16.
-Placed/reserved mappings (`VK_EXT_map_memory_placed`) are not supported.
+Host-tested, but still awaiting Adreno 506 hardware runs: debug-utils labels,
+mapping (including cache maintenance), vertex storage-image reads, subgroup
+behavior, and input-attachment rendering (texture slots 16–19 — `TPL1_FS_TEX_COUNT`
+is a full 32-bit register, so 20 fits).
 
-Graphics mode advertises `fillModeNonSolid` for line and point polygon
-rasterization. Wide lines and large points remain unadvertised. A506 pixel
-validation is still required: run
-`python3 src/freedreno/tests/radish_polygon_mode_test.py --build /path/to/host-build`
-for host state checks, and
-`python3 src/freedreno/tests/radish_polygon_mode_probe.py --icd-json /path/to/staged/radish_icd.aarch64.json`
-on the device for fill/line/point, winding/culling, primary/secondary recording,
-and sysmem/GMEM pixel checks.
+Known rejects: vertex storage-image writes and coherent/volatile/atomic access,
+`VK_EXT_map_memory_placed`, and wide lines / large points. Subgroup size control
+is compute-only with API size 16.
 
-Input attachments occupy texture slots 16–19. `TPL1_FS_TEX_COUNT` is an unsigned
-32-bit register in `src/freedreno/registers/adreno/a5xx.xml` (offset `0xe750`),
-included by `src/freedreno/common/fd5_hw.h`; 20 is representable without truncation.
-This register evidence does not establish A506 execution correctness for those
-slots: input-attachment rendering still requires hardware validation.
-Queue event waits have no host-side timeout: Vulkan permits `vkSetEvent` to
-arbitrarily lag its wait. Short condition waits poll for device loss without
-applying the five-second GPU watchdog budget to valid host synchronization.
+Polygon modes (graphics only, `fillModeNonSolid`):
+
+```sh
+python3 src/freedreno/tests/radish_polygon_mode_test.py --build /path/to/host-build
+python3 src/freedreno/tests/radish_polygon_mode_probe.py \
+  --icd-json /path/to/staged/radish_icd.aarch64.json   # on device
+```
+
+Queue event waits have no host-side timeout: Vulkan lets `vkSetEvent` lag its
+wait arbitrarily, so the short condition waits only poll for device loss and do
+not apply the 5-second GPU watchdog budget to host synchronization.
 
 ## Building
 
-Radish is a Vulkan driver inside Mesa that talks to the Adreno DRM device
-through freedreno's `fd_pipe`/`fd_device` layer. It is selected with the
-`radish` vulkan driver:
+Radish is a Vulkan driver inside Mesa, talking to the Adreno DRM device through
+freedreno's `fd_pipe`/`fd_device` layer.
 
 ```sh
 meson setup build -Dvulkan-drivers=radish -Dplatforms=wayland
 meson compile -C build vulkan_radish radish_icd
 ```
 
-The resulting library installs as `libvulkan_radish.so` and is selected through
-the Vulkan loader's ICD JSON, e.g. `VK_DRIVER_FILES=/path/to/radish_icd.aarch64.json`.
-Meson selects the manifest suffix for the target architecture. For an uninstalled
-build, point the manifest's `library_path` at the built library before using it.
+This builds `libvulkan_radish.so` plus an ICD manifest
+(`radish_icd.<arch>.json`). Point the loader at it:
 
-Radish is in `needs_flex_bison`, so the radish build pulls in flex and bison
-like the other Vulkan drivers.
+```sh
+VK_DRIVER_FILES=/path/to/radish_icd.aarch64.json
+```
+
+For an uninstalled build, edit the manifest's `library_path` to the built
+library. The build pulls in flex and bison (`needs_flex_bison` in meson), same
+as the other Vulkan drivers.
 
 ## Runtime options
 
@@ -506,11 +482,11 @@ unsupported hardware state:
   preserved. Timestamp renders are excluded from async deferred execution
   (`can_defer` / async-sync window), so they drain for CPU ordering instead
   of being hoisted.
-- Vertex storage-image reads support ordinary, non-array 2D images via the
-  texture path, and `imageSize()` queries those images through the vertex
-  image-dimension constants. Writes/atomics, coherent or volatile reads, other
-  dimensions, and unsupported shader stages remain rejected; vertex IBO state and the
-  additional texture coordinate/descriptor cases are not yet validated.
+- Vertex storage-image reads are supported for non-coherent 1D/2D/3D/cube and
+  arrayed views through the ISAM texture path, with `imageSize()` fed by the
+  vertex image-dimension constants. Writes, atomics, coherent/volatile access and
+  unsupported shader stages remain rejected; vertex IBO state and the extra
+  coordinate/descriptor cases are not yet validated.
 - Sampled array and cube-array images whose layer pitch cannot be encoded by
   the native texture descriptor are rejected at image creation.
   `RADISH_SW_TEXEL_FETCH` changes dispatch lowering only for images already

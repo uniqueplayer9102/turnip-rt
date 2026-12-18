@@ -42,8 +42,7 @@ check(unsigned access, bool store, bool atomic, enum glsl_sampler_dim dim, bool 
    bool atomic_load = access & ACCESS_ATOMIC;
    assert(usage.image_writes == (unsigned)(store || atomic || atomic_load));
    assert(usage.image_unsupported_vertex ==
-          (unsigned)(dim != GLSL_SAMPLER_DIM_2D || array ||
-                     !!(access & (ACCESS_COHERENT | ACCESS_VOLATILE | ACCESS_ATOMIC))));
+          (unsigned)!!(access & (ACCESS_COHERENT | ACCESS_VOLATILE | ACCESS_ATOMIC)));
    if (!store && !atomic && !atomic_load) {
       nir_foreach_function_impl(impl, b.shader) {
          nir_foreach_block(block, impl) {
@@ -78,7 +77,7 @@ check_size(enum glsl_sampler_dim dim, bool array)
    assert(rd_nir_lower_compute_resources(b.shader, resolve, NULL, &usage));
    assert(usage.image_count == 1 && usage.images == 1);
    assert(usage.image_writes == 0);
-   assert(usage.image_unsupported_vertex == (unsigned)(dim != GLSL_SAMPLER_DIM_2D || array));
+   assert(usage.image_unsupported_vertex == 0);
    ralloc_free(b.shader);
 }
 

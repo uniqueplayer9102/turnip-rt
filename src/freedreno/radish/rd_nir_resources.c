@@ -539,14 +539,13 @@ rd_lower_resource(nir_builder *b, nir_instr *instr, void *data)
                 intr->intrinsic == nir_intrinsic_image_deref_atomic_swap;
    if (write)
       state->usage->image_writes |= image_bit;
-   /* There is no verified vertex IBO state on a5xx. Ordinary 2D reads
-    * can instead use ir3's ISAM path and the existing VS texture block.
-    * Coherent/volatile/atomic access cannot use that cache safely. Other
-    * dimensions need descriptor/coordinate handling not validated here. */
+   /* There is no verified vertex IBO state on a5xx. Non-coherent reads can
+    * instead use ir3's ISAM path and the existing VS texture block, which
+    * encodes 1D/2D/3D and arrayed views the same way the fragment path does.
+    * Coherent/volatile/atomic access cannot use that cache safely. */
    if (state->vertex &&
-       (dim != GLSL_SAMPLER_DIM_2D || nir_intrinsic_image_array(intr) ||
-        (access && (nir_intrinsic_access(intr) &
-                    (ACCESS_COHERENT | ACCESS_VOLATILE | ACCESS_ATOMIC)))))
+       (access && (nir_intrinsic_access(intr) &
+                   (ACCESS_COHERENT | ACCESS_VOLATILE | ACCESS_ATOMIC))))
       state->usage->image_unsupported_vertex |= image_bit;
    b->cursor = nir_before_instr(instr);
    if (intr->intrinsic == nir_intrinsic_image_deref_samples) {
