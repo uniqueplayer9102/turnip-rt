@@ -679,15 +679,21 @@ rd_indirect_range_valid(VkDeviceSize size, VkDeviceSize offset, uint32_t count,
 
 void
 rd_record_indirect(VkCommandBuffer handle, VkBuffer buffer, VkDeviceSize offset,
-                   uint32_t count, uint32_t stride, bool indexed)
+                   uint32_t count, uint32_t stride, bool indexed,
+                   VkBuffer count_buffer_handle, VkDeviceSize count_offset)
 {
    VK_FROM_HANDLE(rd_command_buffer, command, handle);
    VK_FROM_HANDLE(rd_buffer, indirect, buffer);
+   VK_FROM_HANDLE(rd_buffer, count_buffer, count_buffer_handle);
    const VkDeviceSize command_size = indexed ? sizeof(VkDrawIndexedIndirectCommand) :
                                               sizeof(VkDrawIndirectCommand);
    if ((indexed && count && !command->index_buffer) || !indirect || !indirect->memory ||
        !(indirect->vk.usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) ||
-       !rd_indirect_range_valid(indirect->vk.size, offset, count, stride, command_size)) {
+       !rd_indirect_range_valid(indirect->vk.size, offset, count, stride, command_size) ||
+       (count_buffer_handle && (!count_buffer || !count_buffer->memory ||
+          !(count_buffer->vk.usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) ||
+          (count_offset & 3) || count_offset > count_buffer->vk.size ||
+          sizeof(uint32_t) > count_buffer->vk.size - count_offset))) {
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
       return;
    }
@@ -698,6 +704,9 @@ rd_record_indirect(VkCommandBuffer handle, VkBuffer buffer, VkDeviceSize offset,
       draw->indexed = indexed;
       draw->indirect = indirect;
       draw->indirect_offset = offset + (VkDeviceSize)i * stride;
+      draw->indirect_count = count_buffer;
+      draw->indirect_count_offset = count_offset;
+      draw->indirect_draw_index = i;
    }
 }
 

@@ -4,12 +4,31 @@ All options are read from the environment. Defaults below are the compiled-in
 values; a running compositor can also be switched to bypass with a marker file
 (see GMEM below).
 
+## Quick start
+
+Start with the compiled-in defaults for ordinary use. For diagnosis, enable
+`RADISH_DEBUG_ERRORS=1`; add `RADISH_PROFILE=1` for host-side timing or set
+`RADISH_TRACE=/path/to/trace.txt` to record a trace. These diagnostics can add
+log volume or overhead.
+
+Treat every option described as **experimental** below as an opt-in experiment,
+not a general-purpose performance setting. Change one option at a time, retain
+a known-good baseline, and compare output correctness before comparing speed.
+For render-path bisection, `RADISH_GMEM=0` forces bypass; for async submission,
+leave `RADISH_ASYNC_QUEUE_SYNC=0` unless intentionally testing it. Consult the
+full table before enabling other options: many switches have strict eligibility
+conditions and are intended for targeted probes, not global configuration.
+
+This guide documents the compiled defaults. It does not imply hardware
+validation for every option or every Adreno 506 device/firmware combination.
+
 ## Core / debug
 
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `RADISH_GRAPHICS` | `1` | expose the graphics queue family |
 | `RADISH_IMAGELESS_FRAMEBUFFER` | `0` | experimental graphics-only advertisement of `VK_KHR_imageless_framebuffer` and its feature; uses common-runtime begin-time attachment views; Vulkan stays at 1.1. See `src/freedreno/tests/radish_imageless_validation.md` for validation and limitations |
+| `RADISH_SCALAR_BLOCK_LAYOUT` | `0` | experimental opt-in advertisement of `VK_EXT_scalar_block_layout`; the host UBO layout test checks SPIR-V offsets, but hardware validation is still required |
 | `RADISH_DEBUG` | unset | broader pipeline/debug output |
 | `RADISH_DEBUG_ERRORS` | `0` | log validation failures; print GMEM size/base at device creation |
 | `RADISH_DEBUG_QUERIES` | `0` | log query activity |

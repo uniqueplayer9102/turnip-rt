@@ -87,6 +87,7 @@ def main():
     helpers = (driver / 'rd_graphics_helpers.h').read_text()
     trace = (driver / 'rd_trace.c').read_text()
     resources = (driver / 'rd_resources.c').read_text()
+    memory_src = (driver / 'rd_memory.c').read_text()
     pipeline = (driver / 'rd_pipeline.c').read_text()
     cache = (driver / 'rd_pipeline_cache.cpp').read_text()
     instance = (driver / 'rd_instance.c').read_text()
@@ -159,6 +160,47 @@ def main():
                                ('presentId', 'KHR_present_id'), ('presentWait', 'KHR_present_wait')):
         assert '.' + feature + ' = extensions.' + extension in instance
     assert 'rd_device_extensions_for_wsi(&extensions, rd_graphics_enabled(), timeline);' in instance
+    assert '.KHR_draw_indirect_count = true' in instance
+    assert '.KHR_create_renderpass2 = true' in instance
+    assert '.KHR_dynamic_rendering = true' in instance
+    assert '.KHR_separate_depth_stencil_layouts = true' in instance
+    assert '.KHR_shader_float_controls = true' in instance
+    assert '.shaderDenormFlushToZeroFloat32 = true' in instance
+    assert '.shaderRoundingModeRTEFloat32 = true' in instance
+    assert '.separateDepthStencilLayouts = true' in instance
+    assert '.EXT_extended_dynamic_state = true' in instance
+    assert '.extendedDynamicState = rd_graphics_enabled()' in instance
+    assert '.EXT_extended_dynamic_state2 = true' in instance
+    assert '.extendedDynamicState2 = rd_graphics_enabled()' in instance
+    assert '.extendedDynamicState2LogicOp = false' in instance
+    assert '.extendedDynamicState2PatchControlPoints = false' in instance
+    assert '.dynamicRendering = rd_graphics_enabled()' in instance
+    assert 'rd_CmdBeginRendering' in graphics
+    assert 'rd_CmdEndRendering' in graphics
+    assert '.drawIndirectCount = rd_graphics_enabled()' in instance
+    assert '.KHR_maintenance4 = true' in instance
+    assert '.KHR_maintenance6 = true' in instance
+    assert '.maintenance6 = true' in instance
+    assert 'rd_CmdBindDescriptorSets2' in command
+    assert 'rd_CmdPushConstants2' in command
+    assert 'rd_CmdPushDescriptorSet2' in descriptor
+    assert 'rd_CmdPushDescriptorSetWithTemplate2' in descriptor
+    assert 'stages == VK_SHADER_STAGE_ALL' in private
+    assert 'rd_bind_points_from_shader_stages(info->stageFlags)' in command
+    assert 'rd_bind_points_from_shader_stages(info->stageFlags)' in descriptor
+    assert '.maintenance4 = true' in instance
+    assert '.maxBufferSize = UINT32_MAX - 4095ull' in instance
+    assert '.EXT_pipeline_creation_cache_control = true' in instance
+    assert '.EXT_pipeline_creation_feedback = true' in instance
+    assert '.pipelineCreationCacheControl = true' in instance
+    assert '.EXT_shader_module_identifier = true' in instance
+    assert '.shaderModuleIdentifier = true' in instance
+    assert '.shaderModuleIdentifierAlgorithmUUID = "MESA-BLAKE3"' in instance
+    assert 'rd_GetDeviceBufferMemoryRequirements' in memory_src
+    assert 'rd_CreateBuffer(handle, info->pCreateInfo, NULL, &buffer)' in memory_src
+    assert 'rd_GetDeviceImageMemoryRequirements' in image_src
+    assert 'rd_CreateImage(handle, info->pCreateInfo, NULL, &image)' in image_src
+    assert 'rd_GetDeviceImageSparseMemoryRequirements' in image_src
     assert '.EXT_private_data = true' in instance
     assert '.privateData = true' in instance
     assert '.EXT_memory_priority = true' in instance and '.memoryPriority = true' in instance
@@ -255,6 +297,8 @@ def main():
     assert barrier.index('if (!rd_dependency_has_effect(info))') < barrier.index('rd_render_barrier(command);')
     # UBO standard layout is byte-addressed and experimental, not an API bump.
     assert 'debug_get_bool_option("RADISH_UNIFORM_BUFFER_STANDARD_LAYOUT", false)' in instance
+    assert 'debug_get_bool_option("RADISH_SCALAR_BLOCK_LAYOUT", false)' in instance
+    assert '.scalarBlockLayout = extensions.EXT_scalar_block_layout' in instance
     assert '.uniformBufferStandardLayout = extensions.KHR_uniform_buffer_standard_layout' in instance
     assert '.apiVersion = VK_API_VERSION_1_1' in instance
     assert 'return rd_nir_lower_ubo_load(b, intr, NULL);' in extract(pipeline, 'rd_lower_intrinsic')
@@ -375,8 +419,17 @@ def main():
     assert multi_indexed.index('if (!info->indexCount)') < \
         multi_indexed.index('if (!command->index_buffer)') < \
         multi_indexed.index('rd_record_multi_draw(')
-    assert 'indexed && count && !command->index_buffer' in extract(graphics, 'rd_record_indirect')
+    record_indirect = extract(graphics, 'rd_record_indirect')
+    assert 'indexed && count && !command->index_buffer' in record_indirect
+    assert 'count_buffer->vk.usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT' in record_indirect
+    assert 'count_offset & 3' in record_indirect
+    assert 'draw->indirect_count = count_buffer' in record_indirect
     draw_indirect = extract(graphics, 'rd_resolve_draw_indirect')
+    assert '!rd_indirect_count_includes_draw(draw->indirect_draw_index, draw_count)' in draw_indirect
+    assert 'draw->indirect_count_offset' in draw_indirect
+    assert 'draw->indirect_count ||' in extract(graphics, 'rd_native_draw_supported')
+    assert 'rd_CmdDrawIndirectCount' in graphics
+    assert 'rd_CmdDrawIndexedIndirectCount' in graphics
     draw_counts = extract(graphics, 'rd_draw_counts')
     dispatch_indirect = extract(queue, 'rd_resolve_indirect')
     assert draw_indirect.index('util_flush_inval_range((void *)map, size)') < draw_indirect.index('memcpy(&c, map, sizeof(c))')
@@ -681,6 +734,7 @@ def main():
             extract(graphics, 'rd_indirect_draw_base_offsets'))
         (directory / 'indirect_record_under_test.h').write_text(
             '#define RD_MAX_DRAW_INDIRECT_COUNT 4096\n' +
+            extract(helpers, 'rd_indirect_count_includes_draw') +
             extract(graphics, 'rd_indirect_range_valid') + extract(graphics, 'rd_record_indirect'))
         (directory / 'transfer_record_under_test.h').write_text(
             extract(transfer, 'rd_transfer_range') + extract(queue, 'rd_transfer_buffer_range') +

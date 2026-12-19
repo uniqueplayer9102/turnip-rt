@@ -117,7 +117,7 @@ bool rd_native_draw_supported(const struct rd_draw *draw);
 bool rd_offset_fits(VkExtent3D limit, VkOffset3D offset);
 void rd_offsets(int32_t out[2][3], const VkOffset3D in[2]);
 struct rd_draw * rd_record_draw(struct rd_command_buffer *command, bool ordinary);
-void rd_record_indirect(VkCommandBuffer handle, VkBuffer buffer, VkDeviceSize offset, uint32_t count, uint32_t stride, bool indexed);
+void rd_record_indirect(VkCommandBuffer handle, VkBuffer buffer, VkDeviceSize offset, uint32_t count, uint32_t stride, bool indexed, VkBuffer count_buffer, VkDeviceSize count_offset);
 struct rd_draw * rd_record_multi_draw(struct rd_command_buffer *command, struct rd_draw *state, bool *initialized);
 bool rd_render_add_clear(struct rd_command_buffer *command, struct rd_render *render, VkRect2D rect, int color, VkImageAspectFlags aspects, VkClearValue value, uint32_t layer_first, uint32_t layer_count);
 struct rd_draw * rd_render_append_draw(struct rd_command_buffer *command, struct rd_render *render, const struct rd_draw *draw);

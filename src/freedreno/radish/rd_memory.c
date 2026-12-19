@@ -265,6 +265,32 @@ rd_GetBufferMemoryRequirements2(VkDevice handle,
    }
 }
 
+VKAPI_ATTR void VKAPI_CALL
+rd_GetDeviceBufferMemoryRequirements(VkDevice handle,
+   const VkDeviceBufferMemoryRequirements *info, VkMemoryRequirements2 *out)
+{
+   out->memoryRequirements = (VkMemoryRequirements) {0};
+   vk_foreach_struct(sType, next, out->pNext) {
+      if (sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS) {
+         VkMemoryDedicatedRequirements *dedicated = (VkMemoryDedicatedRequirements *)next;
+         dedicated->prefersDedicatedAllocation = false;
+         dedicated->requiresDedicatedAllocation = false;
+      }
+   }
+   if (!info || !info->pCreateInfo)
+      return;
+
+   VkBuffer buffer = VK_NULL_HANDLE;
+   if (rd_CreateBuffer(handle, info->pCreateInfo, NULL, &buffer) != VK_SUCCESS)
+      return;
+   VkBufferMemoryRequirementsInfo2 requirements = {
+      .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2,
+      .buffer = buffer,
+   };
+   rd_GetBufferMemoryRequirements2(handle, &requirements, out);
+   rd_DestroyBuffer(handle, buffer, NULL);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 rd_BindBufferMemory2(VkDevice handle, uint32_t count,
                      const VkBindBufferMemoryInfo *infos)

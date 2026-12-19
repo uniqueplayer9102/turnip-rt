@@ -318,6 +318,23 @@ struct rd_query_pool {
 };
 struct rd_event_command { struct rd_event *event; };
 #define RD_MAX_RTS 8
+#define RD_BIND_POINT_GRAPHICS_BIT 0x1u
+#define RD_BIND_POINT_COMPUTE_BIT 0x2u
+
+static inline uint32_t
+rd_bind_points_from_shader_stages(VkShaderStageFlags stages)
+{
+   if (stages == VK_SHADER_STAGE_ALL)
+      return RD_BIND_POINT_GRAPHICS_BIT | RD_BIND_POINT_COMPUTE_BIT;
+   const VkShaderStageFlags graphics = VK_SHADER_STAGE_ALL_GRAPHICS |
+      VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
+   const VkShaderStageFlags valid = graphics | VK_SHADER_STAGE_COMPUTE_BIT;
+   if (!stages || (stages & ~valid))
+      return 0;
+   return ((stages & graphics) ? RD_BIND_POINT_GRAPHICS_BIT : 0) |
+          ((stages & VK_SHADER_STAGE_COMPUTE_BIT) ? RD_BIND_POINT_COMPUTE_BIT : 0);
+}
+
 struct rd_render_attachment {
    struct rd_image_view *view;
    struct rd_image_view *resolve;
@@ -342,6 +359,10 @@ struct rd_draw {
    /* indirect draws: the parameters are read from this buffer at submit */
    struct rd_buffer *indirect;
    VkDeviceSize indirect_offset;
+   /* Optional count-buffer metadata for VK_KHR_draw_indirect_count. */
+   struct rd_buffer *indirect_count;
+   VkDeviceSize indirect_count_offset;
+   uint32_t indirect_draw_index;
    VkViewport viewport;
    VkRect2D scissor;
    VkCullModeFlags cull;
