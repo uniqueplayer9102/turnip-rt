@@ -12,9 +12,12 @@ def main():
     parser.add_argument('--source', type=Path)
     args = parser.parse_args()
     tests = Path(__file__).resolve().parent
-    source = (args.source or tests.parent / 'radish/rd_graphics.c').read_text()
-    functions = source[source.index('static bool\nrd_multi_draw_args_valid('):
-                       source.index('\nstatic bool\nrd_indirect_range_valid(')]
+    record = (args.source or tests.parent / 'radish/rd_graphics_record.c').read_text()
+    cmd = (tests.parent / 'radish/rd_graphics_cmd.c').read_text()
+    functions = record[record.index('bool\nrd_multi_draw_args_valid('):
+                       record.index('\nstatic bool\nrd_indirect_range_valid(')]
+    functions += cmd[cmd.index('VKAPI_ATTR void VKAPI_CALL\nrd_CmdDrawMultiEXT('):
+                      cmd.index('\nVKAPI_ATTR void VKAPI_CALL\nrd_CmdDrawIndirect(')]
     with tempfile.TemporaryDirectory(prefix='radish-multi-draw-test-') as directory:
         directory = Path(directory)
         (directory / 'multi_draw_under_test.h').write_text(functions + '\n')

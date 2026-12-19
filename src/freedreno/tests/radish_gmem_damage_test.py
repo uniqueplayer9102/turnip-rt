@@ -12,7 +12,7 @@ def main():
     parser.add_argument('--source', type=Path)
     args = parser.parse_args()
     tests = Path(__file__).resolve().parent
-    source = (args.source or tests.parent / 'radish/rd_graphics.c').read_text()
+    source = (args.source or tests.parent / 'radish/rd_graphics_gmem.c').read_text()
     function = source[source.index('static bool\nrd_gmem_tile_has_draws('):
                       source.index('\nstatic void\nrd_gmem_emit_msaa_once(')]
     layout = source[source.index('struct rd_gmem_layout {'):
