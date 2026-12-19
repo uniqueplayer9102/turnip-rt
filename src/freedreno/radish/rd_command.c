@@ -382,6 +382,29 @@ rd_CmdBindDescriptorSets(VkCommandBuffer handle, VkPipelineBindPoint bind_point,
       rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
 }
 
+VKAPI_ATTR void VKAPI_CALL
+rd_CmdBindDescriptorSets2(VkCommandBuffer handle, const VkBindDescriptorSetsInfo *info)
+{
+   VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!info) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
+   uint32_t points = rd_bind_points_from_shader_stages(info->stageFlags);
+   if (!points) {
+      rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
+      return;
+   }
+   if (points & RD_BIND_POINT_GRAPHICS_BIT)
+      rd_CmdBindDescriptorSets(handle, VK_PIPELINE_BIND_POINT_GRAPHICS, info->layout,
+         info->firstSet, info->descriptorSetCount, info->pDescriptorSets,
+         info->dynamicOffsetCount, info->pDynamicOffsets);
+   if (points & RD_BIND_POINT_COMPUTE_BIT)
+      rd_CmdBindDescriptorSets(handle, VK_PIPELINE_BIND_POINT_COMPUTE, info->layout,
+         info->firstSet, info->descriptorSetCount, info->pDescriptorSets,
+         info->dynamicOffsetCount, info->pDynamicOffsets);
+}
+
 static bool
 rd_push_constants_covered(const struct vk_pipeline_layout *layout,
                           VkShaderStageFlags stages, uint32_t offset, uint32_t size)
@@ -435,6 +458,18 @@ rd_CmdPushConstants(VkCommandBuffer handle, VkPipelineLayout layout,
       memcpy((uint8_t *)command->push + offset, values, size);
    if (stages & (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT))
       memcpy((uint8_t *)command->gfx_push + offset, values, size);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+rd_CmdPushConstants2(VkCommandBuffer handle, const VkPushConstantsInfo *info)
+{
+   VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!info) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
+   rd_CmdPushConstants(handle, info->layout, info->stageFlags, info->offset,
+                       info->size, info->pValues);
 }
 
 static struct rd_dispatch_record *

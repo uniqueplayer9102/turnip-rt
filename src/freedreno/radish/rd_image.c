@@ -1058,6 +1058,45 @@ rd_GetImageMemoryRequirements2(VkDevice handle, const VkImageMemoryRequirementsI
 }
 
 VKAPI_ATTR void VKAPI_CALL
+rd_GetDeviceImageMemoryRequirements(VkDevice handle,
+   const VkDeviceImageMemoryRequirements *info, VkMemoryRequirements2 *out)
+{
+   out->memoryRequirements = (VkMemoryRequirements) {0};
+   vk_foreach_struct(sType, next, out->pNext) {
+      if (sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS) {
+         VkMemoryDedicatedRequirements *dedicated = (VkMemoryDedicatedRequirements *)next;
+         dedicated->prefersDedicatedAllocation = false;
+         dedicated->requiresDedicatedAllocation = false;
+      }
+   }
+   if (!info || !info->pCreateInfo || info->planeAspect != 0)
+      return;
+
+   VkImage image = VK_NULL_HANDLE;
+   if (rd_CreateImage(handle, info->pCreateInfo, NULL, &image) != VK_SUCCESS)
+      return;
+   VkImageMemoryRequirementsInfo2 requirements = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2,
+      .image = image,
+   };
+   rd_GetImageMemoryRequirements2(handle, &requirements, out);
+   rd_DestroyImage(handle, image, NULL);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+rd_GetDeviceImageSparseMemoryRequirements(VkDevice device,
+   const VkDeviceImageMemoryRequirements *info, uint32_t *count,
+   VkSparseImageMemoryRequirements2 *requirements)
+{
+   /* Radish does not support sparse images or sparse binding. */
+   (void)device;
+   (void)info;
+   (void)requirements;
+   if (count)
+      *count = 0;
+}
+
+VKAPI_ATTR void VKAPI_CALL
 rd_GetImageMemoryRequirements(VkDevice handle, VkImage image, VkMemoryRequirements *out)
 {
    VkImageMemoryRequirementsInfo2 info = {

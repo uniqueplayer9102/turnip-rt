@@ -775,7 +775,8 @@ rd_native_draw_supported(const struct rd_draw *draw)
 {
    const struct rd_buffer *args = draw->indirect;
    VkDeviceSize size = draw->indexed ? sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand);
-   if (!debug_get_option_native_draw_indirect() || !args || !args->memory || !args->memory->bo ||
+   if (!debug_get_option_native_draw_indirect() || !args || draw->indirect_count ||
+       !args->memory || !args->memory->bo ||
        (draw->indirect_offset & 3) || draw->indirect_offset > args->vk.size ||
        size > args->vk.size - draw->indirect_offset || args->offset > UINT32_MAX ||
        draw->indirect_offset > UINT32_MAX - args->offset ||
@@ -1191,6 +1192,30 @@ VkResult
 rd_resolve_draw_indirect(struct rd_device *device, struct rd_draw *draw)
 {
    const struct rd_buffer *buffer = draw->indirect;
+   if (draw->indirect_count) {
+      const struct rd_buffer *counts = draw->indirect_count;
+      if (!counts->memory || !counts->memory->bo ||
+          draw->indirect_count_offset > counts->vk.size ||
+          sizeof(uint32_t) > counts->vk.size - draw->indirect_count_offset)
+         return VK_ERROR_UNKNOWN;
+      if (fd_bo_cpu_prep(counts->memory->bo, device->pipe, FD_BO_PREP_READ))
+         return VK_ERROR_DEVICE_LOST;
+      const uint8_t *count_map = fd_bo_map(counts->memory->bo);
+      if (!count_map)
+         return VK_ERROR_MEMORY_MAP_FAILED;
+      count_map += counts->offset + draw->indirect_count_offset;
+      if (counts->memory->cached)
+         util_flush_inval_range((void *)count_map, sizeof(uint32_t));
+      __sync_synchronize();
+      uint32_t draw_count;
+      memcpy(&draw_count, count_map, sizeof(draw_count));
+      if (!rd_indirect_count_includes_draw(draw->indirect_draw_index, draw_count)) {
+         draw->vertex_count = 0;
+         draw->instance_count = 0;
+         draw->indirect = NULL;
+         return VK_SUCCESS;
+      }
+   }
    VkDeviceSize size = draw->indexed ? sizeof(VkDrawIndexedIndirectCommand) :
                                        sizeof(VkDrawIndirectCommand);
    if (!buffer || !buffer->memory || draw->indirect_offset > buffer->vk.size ||

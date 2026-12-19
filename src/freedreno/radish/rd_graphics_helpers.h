@@ -35,6 +35,12 @@ rd_gmem_vsc_count_masks(uint32_t active, const uint32_t counts[16],
 }
 
 static bool
+rd_indirect_count_includes_draw(uint32_t draw_index, uint32_t draw_count)
+{
+   return draw_index < draw_count;
+}
+
+static bool
 rd_attachment_ops_supported(VkAttachmentLoadOp load, VkAttachmentStoreOp store,
                             bool depth_stencil)
 {

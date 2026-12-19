@@ -11,6 +11,7 @@ layout(UBO_LAYOUT,set=0,binding=0) uniform Input {
    Inner nested[2];
    layout(column_major) mat2 columns;
    layout(row_major) mat2 rows;
+   vec3 triples[2];
 } input_data;
 layout(std430,set=0,binding=1) buffer Output { uint values[]; } output_data;
 void main() {
@@ -44,4 +45,10 @@ void main() {
    output_data.values[27]=floatBitsToUint(input_data.rows[0][1]);
    output_data.values[28]=floatBitsToUint(input_data.rows[1][0]);
    output_data.values[29]=floatBitsToUint(input_data.rows[1][1]);
+   output_data.values[30]=floatBitsToUint(input_data.triples[0][0]);
+   output_data.values[31]=floatBitsToUint(input_data.triples[0][1]);
+   output_data.values[32]=floatBitsToUint(input_data.triples[0][2]);
+   output_data.values[33]=floatBitsToUint(input_data.triples[1][0]);
+   output_data.values[34]=floatBitsToUint(input_data.triples[1][1]);
+   output_data.values[35]=floatBitsToUint(input_data.triples[1][2]);
 }

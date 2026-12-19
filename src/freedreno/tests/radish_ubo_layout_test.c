@@ -97,8 +97,9 @@ main(int argc, char **argv)
    nir_shader_intrinsics_pass(nir, descriptor, nir_metadata_control_flow, NULL);
    fold(nir);
 
-   bool compact = atoi(argv[2]) == 430;
-   unsigned expected[30], n = 0;
+   unsigned layout = atoi(argv[2]);
+   bool compact = layout == 430, scalar = layout == 0;
+   unsigned expected[36], n = 0;
    for (unsigned i = 0; i < 4; i++) expected[n++] = i * (compact ? 4 : 16);
    for (unsigned i = 0; i < 3; i++)
       for (unsigned j = 0; j < 2; j++) expected[n++] = (compact ? 16 : 64) + i * (compact ? 8 : 16) + j * 4;
@@ -112,11 +113,15 @@ main(int argc, char **argv)
       for (unsigned r = 0; r < 2; r++) expected[n++] = (compact ? 88 : 240) + c * (compact ? 8 : 16) + r * 4;
    for (unsigned c = 0; c < 2; c++)
       for (unsigned r = 0; r < 2; r++) expected[n++] = (compact ? 104 : 272) + r * (compact ? 8 : 16) + c * 4;
-   REQUIRE(n == 30);
-   unsigned align[30] = {0}, align_offset[30] = {0};
+   unsigned triples_base = scalar ? 120 : compact ? 128 : 304;
+   unsigned triples_stride = scalar ? 12 : 16;
+   for (unsigned i = 0; i < 2; i++)
+      for (unsigned c = 0; c < 3; c++) expected[n++] = triples_base + i * triples_stride + c * 4;
+   REQUIRE(n == 36);
+   unsigned align[36] = {0}, align_offset[36] = {0};
    /* Inspect first, then mutate through the safe production pass. */
    for (unsigned pass = 0; pass < 2; pass++) {
-      unsigned seen[30] = {0}, loads = 0;
+      unsigned seen[36] = {0}, loads = 0;
       nir_foreach_function_impl(impl, nir) {
          nir_foreach_block(block, impl) {
             nir_foreach_instr(instr, block) {
@@ -126,8 +131,8 @@ main(int argc, char **argv)
                if (intr->intrinsic != (pass ? nir_intrinsic_load_ssbo : nir_intrinsic_load_ubo)) continue;
                REQUIRE(nir_src_is_const(intr->src[1]) && intr->num_components == 1 && intr->def.bit_size == 32);
                unsigned off = nir_src_as_uint(intr->src[1]), j;
-               for (j = 0; j < 30 && expected[j] != off; j++);
-               REQUIRE(j < 30);
+               for (j = 0; j < 36 && expected[j] != off; j++);
+               REQUIRE(j < 36);
                seen[j]++; loads++;
                if (!pass) {
                   align[j] = nir_intrinsic_align_mul(intr);
@@ -139,8 +144,8 @@ main(int argc, char **argv)
             }
          }
       }
-      REQUIRE(loads == 30);
-      for (unsigned j = 0; j < 30; j++) REQUIRE(seen[j] == 1);
+      REQUIRE(loads == 36);
+      for (unsigned j = 0; j < 36; j++) REQUIRE(seen[j] == 1);
       if (!pass) nir_shader_intrinsics_pass(nir, rd_nir_lower_ubo_load, nir_metadata_control_flow, NULL);
    }
    nir_validate_shader(nir, "UBO layout production lowering");
@@ -163,6 +168,6 @@ main(int argc, char **argv)
    ralloc_free(variant);
    ir3_compiler_destroy(backend);
    glsl_type_singleton_decref();
-   printf("RADISH_UBO_LOWERING PASS layout=%s loads=30\n", argv[2]);
+   printf("RADISH_UBO_LOWERING PASS layout=%s loads=36\n", argv[2]);
    return 0;
 }

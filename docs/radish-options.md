@@ -28,6 +28,7 @@ validation for every option or every Adreno 506 device/firmware combination.
 | --- | --- | --- |
 | `RADISH_GRAPHICS` | `1` | expose the graphics queue family |
 | `RADISH_IMAGELESS_FRAMEBUFFER` | `0` | experimental graphics-only advertisement of `VK_KHR_imageless_framebuffer` and its feature; uses common-runtime begin-time attachment views; Vulkan stays at 1.1. See `src/freedreno/tests/radish_imageless_validation.md` for validation and limitations |
+| `RADISH_SCALAR_BLOCK_LAYOUT` | `0` | experimental opt-in advertisement of `VK_EXT_scalar_block_layout`; the host UBO layout test checks SPIR-V offsets, but hardware validation is still required |
 | `RADISH_DEBUG` | unset | broader pipeline/debug output |
 | `RADISH_DEBUG_ERRORS` | `0` | log validation failures; print GMEM size/base at device creation |
 | `RADISH_DEBUG_QUERIES` | `0` | log query activity |

@@ -767,6 +767,40 @@ rd_CmdPushDescriptorSetWithTemplateKHR(VkCommandBuffer handle, VkDescriptorUpdat
    }
 }
 
+VKAPI_ATTR void VKAPI_CALL
+rd_CmdPushDescriptorSet2(VkCommandBuffer handle, const VkPushDescriptorSetInfo *info)
+{
+   VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!info) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
+   uint32_t points = rd_bind_points_from_shader_stages(info->stageFlags);
+   if (!points) {
+      rd_set_error(&command->vk, VK_ERROR_FEATURE_NOT_PRESENT);
+      return;
+   }
+   if (points & RD_BIND_POINT_GRAPHICS_BIT)
+      rd_CmdPushDescriptorSetKHR(handle, VK_PIPELINE_BIND_POINT_GRAPHICS, info->layout,
+         info->set, info->descriptorWriteCount, info->pDescriptorWrites);
+   if (points & RD_BIND_POINT_COMPUTE_BIT)
+      rd_CmdPushDescriptorSetKHR(handle, VK_PIPELINE_BIND_POINT_COMPUTE, info->layout,
+         info->set, info->descriptorWriteCount, info->pDescriptorWrites);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+rd_CmdPushDescriptorSetWithTemplate2(VkCommandBuffer handle,
+   const VkPushDescriptorSetWithTemplateInfo *info)
+{
+   VK_FROM_HANDLE(rd_command_buffer, command, handle);
+   if (!info) {
+      rd_set_error(&command->vk, VK_ERROR_UNKNOWN);
+      return;
+   }
+   rd_CmdPushDescriptorSetWithTemplateKHR(handle, info->descriptorUpdateTemplate,
+      info->layout, info->set, info->pData);
+}
+
 bool
 rd_descriptor_dynamic_offset_valid(const struct rd_descriptor *descriptor, uint32_t offset)
 {
