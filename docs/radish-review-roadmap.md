@@ -49,11 +49,12 @@ rejected or on bypass until this evidence exists.
 
 ### P1 — CI for host-side safety gates
 
-Run `./build-support/radish-check.sh` on every change that touches Radish or its
-shared runtime boundary. Keep the script as the single documented gate and
-publish its logs. Add a second CI lane for formatting/static checks only if it
-can reuse the project's pinned tooling; avoid making local developer setup
-heavier with unpinned dependencies.
+The repository already has `.github/workflows/radish-host.yml`, which runs the
+host gate in ordinary and undefined-behavior-sanitizer configurations. Keep
+that workflow green for changes touching Radish or its shared runtime boundary,
+and retain its logs as the first debugging artifact. Add a separate
+formatting/static-analysis lane only if it can reuse the project's pinned
+tooling; avoid heavier local setup with unpinned dependencies.
 
 ### P2 — experimental-path fallback matrix
 

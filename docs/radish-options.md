@@ -4,6 +4,24 @@ All options are read from the environment. Defaults below are the compiled-in
 values; a running compositor can also be switched to bypass with a marker file
 (see GMEM below).
 
+## Quick start
+
+Start with the compiled-in defaults for ordinary use. For diagnosis, enable
+`RADISH_DEBUG_ERRORS=1`; add `RADISH_PROFILE=1` for host-side timing or set
+`RADISH_TRACE=/path/to/trace.txt` to record a trace. These diagnostics can add
+log volume or overhead.
+
+Treat every option described as **experimental** below as an opt-in experiment,
+not a general-purpose performance setting. Change one option at a time, retain
+a known-good baseline, and compare output correctness before comparing speed.
+For render-path bisection, `RADISH_GMEM=0` forces bypass; for async submission,
+leave `RADISH_ASYNC_QUEUE_SYNC=0` unless intentionally testing it. Consult the
+full table before enabling other options: many switches have strict eligibility
+conditions and are intended for targeted probes, not global configuration.
+
+This guide documents the compiled defaults. It does not imply hardware
+validation for every option or every Adreno 506 device/firmware combination.
+
 ## Core / debug
 
 | Variable | Default | Effect |
