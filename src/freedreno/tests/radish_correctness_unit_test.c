@@ -224,6 +224,7 @@ struct rd_image {
    struct rd_memory *memory;
    VkDeviceSize memory_offset, size;
 };
+#define vk_format_is_compressed(f) ((f) == VK_FORMAT_BC1_RGB_UNORM_BLOCK)
 #include "image_pitch_under_test.h"
 
 /* Registry extension numbers normally supplied by Mesa's generated headers. */
@@ -2380,10 +2381,15 @@ static void test_image_pitch(void)
    image.vk.array_layers = 2;
    assert(rd_image_sampled_pitch_supported(&image));
    image.vk.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+   assert(rd_image_sampled_pitch_supported(&image));
+   image.vk.format = VK_FORMAT_BC1_RGB_UNORM_BLOCK;
    assert(!rd_image_sampled_pitch_supported(&image));
+   image.vk.format = VK_FORMAT_R8G8B8A8_UNORM;
    image.levels[0].array_pitch = 4096;
    assert(rd_image_sampled_pitch_supported(&image));
    image.levels[0].array_pitch = 4097;
+   assert(rd_image_sampled_pitch_supported(&image));
+   image.vk.format = VK_FORMAT_BC1_RGB_UNORM_BLOCK;
    assert(!rd_image_sampled_pitch_supported(&image));
 
    image = (struct rd_image) {0};
@@ -2393,7 +2399,10 @@ static void test_image_pitch(void)
    image.vk.extent.depth = 2;
    image.levels[0].array_pitch = 4096;
    image.levels[0].depth_pitch = 128ull << 20;
+   assert(rd_image_sampled_pitch_supported(&image));
+   image.vk.format = VK_FORMAT_BC1_RGB_UNORM_BLOCK;
    assert(!rd_image_sampled_pitch_supported(&image));
+   image.vk.format = VK_FORMAT_R8G8B8A8_UNORM;
    image.levels[0].depth_pitch = 4096;
    image.levels[0].array_pitch = 128ull << 20;
    assert(rd_image_sampled_pitch_supported(&image));
@@ -2402,6 +2411,8 @@ static void test_image_pitch(void)
    assert(rd_image_sampled_pitch_supported(&image));
    image.vk.extent.depth = 2;
    image.levels[0].depth_pitch = 4097;
+   assert(rd_image_sampled_pitch_supported(&image));
+   image.vk.format = VK_FORMAT_BC1_RGB_UNORM_BLOCK;
    assert(!rd_image_sampled_pitch_supported(&image));
 }
 

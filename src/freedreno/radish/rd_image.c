@@ -832,7 +832,12 @@ rd_image_sampled_pitch_supported(const struct rd_image *image)
    if (rd_texture_array_pitch_fits(pitch))
       return true;
    /* Only a single addressable layer/slice makes pitch irrelevant. */
-   return depth ? image->vk.extent.depth <= 1 : image->vk.array_layers <= 1;
+   if (depth ? image->vk.extent.depth <= 1 : image->vk.array_layers <= 1)
+      return true;
+   /* The compute path fetches uncompressed views texel by texel when the
+    * pitch will not fit the descriptor; compressed formats have no such
+    * fallback, and the graphics path still rejects them at draw time. */
+   return !vk_format_is_compressed(image->vk.format);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL

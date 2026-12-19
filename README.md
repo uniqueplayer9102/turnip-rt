@@ -1,7 +1,7 @@
 # Radish
 
-Experimental **compute-first** Vulkan driver for Adreno 5xx, aimed at on-device
-inference. Graphics works, but it is secondary — the runtime budget belongs to
+Experimental **compute-first** Vulkan driver for Adreno 5xx, built for on-device
+inference. Graphics is supported too, but it gets whatever is left over after
 compute.
 
 - Target: Adreno 506 (MSM8953) on the Xiaomi Redmi 5 Plus (`vince`)
@@ -37,14 +37,14 @@ src/freedreno/registers/adreno/a5xx.xml register semantics
 
 ## Validation status
 
-Host-tested, but still awaiting Adreno 506 hardware runs: debug-utils labels,
-mapping (including cache maintenance), vertex storage-image reads, subgroup
-behavior, and input-attachment rendering (texture slots 16–19 — `TPL1_FS_TEX_COUNT`
-is a full 32-bit register, so 20 fits).
+Several things pass host tests and still need an Adreno 506 run: debug-utils
+labels, mapping and its cache maintenance, vertex storage-image reads, subgroup
+behavior, and input-attachment rendering. Input attachments use texture slots
+16-19, and `TPL1_FS_TEX_COUNT` is a full 32-bit register, so 20 fits.
 
-Known rejects: vertex storage-image writes and coherent/volatile/atomic access,
-`VK_EXT_map_memory_placed`, and wide lines / large points. Subgroup size control
-is compute-only with API size 16.
+Things that get rejected: vertex storage-image writes, coherent/volatile/atomic
+access on them, `VK_EXT_map_memory_placed`, wide lines and large points.
+Subgroup size control only works on compute, with API size 16.
 
 Polygon modes (graphics only, `fillModeNonSolid`):
 
@@ -54,9 +54,9 @@ python3 src/freedreno/tests/radish_polygon_mode_probe.py \
   --icd-json /path/to/staged/radish_icd.aarch64.json   # on device
 ```
 
-Queue event waits have no host-side timeout: Vulkan lets `vkSetEvent` lag its
-wait arbitrarily, so the short condition waits only poll for device loss and do
-not apply the 5-second GPU watchdog budget to host synchronization.
+Queue event waits have no host-side timeout. Vulkan lets `vkSetEvent` happen
+at any later time, so the condition waits only poll for device loss and do not
+count against the 5-second GPU watchdog.
 
 ## Building
 
@@ -332,10 +332,12 @@ unsupported hardware state:
   vertex image-dimension constants. Writes, atomics, coherent/volatile access and
   unsupported shader stages remain rejected; vertex IBO state and the extra
   coordinate/descriptor cases are not yet validated.
-- Sampled array and cube-array images whose layer pitch cannot be encoded by
-  the native texture descriptor are rejected at image creation.
-  `RADISH_SW_TEXEL_FETCH` changes dispatch lowering only for images already
-  accepted by creation/import validation; it does not relax that pitch check.
+- Sampled array and cube-array images whose layer pitch will not fit the
+  native texture descriptor are rejected at image creation if the format is
+  compressed. Uncompressed ones are created now; compute reads them through the
+  software texel-fetch fallback, while graphics still rejects the draw. The
+  pitch limit itself still applies to anything that has to match the
+  descriptor, so `RADISH_SW_TEXEL_FETCH` is not a way around it.
 
 ## Related repository
 
