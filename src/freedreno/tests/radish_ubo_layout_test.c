@@ -132,6 +132,13 @@ main(int argc, char **argv)
                REQUIRE(nir_src_is_const(intr->src[1]) && intr->num_components == 1 && intr->def.bit_size == 32);
                unsigned off = nir_src_as_uint(intr->src[1]), j;
                for (j = 0; j < 36 && expected[j] != off; j++);
+               if (j == 36) {
+                  fprintf(stderr, "unexpected UBO offset layout=%u pass=%u off=%u expected:",
+                          layout, pass, off);
+                  for (unsigned k = 0; k < 36; k++)
+                     fprintf(stderr, " %u", expected[k]);
+                  fputc('\n', stderr);
+               }
                REQUIRE(j < 36);
                seen[j]++; loads++;
                if (!pass) {
