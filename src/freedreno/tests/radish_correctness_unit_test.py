@@ -7,6 +7,17 @@ import subprocess
 import tempfile
 
 
+GRAPHICS_SOURCES = (
+    'rd_graphics.c', 'rd_graphics_pipeline.c', 'rd_graphics_record.c', 'rd_graphics_cmd.c',
+    'rd_graphics_emit.c', 'rd_graphics_sysmem.c', 'rd_graphics_gmem.c', 'rd_graphics_meta.c',
+    'rd_graphics_blit_record.c', 'rd_graphics_ds.c',
+)
+
+
+def read_graphics_sources(driver):
+    return ''.join((driver / name).read_text() for name in GRAPHICS_SOURCES)
+
+
 def struct_fields(source, name):
     """Field names of `struct NAME { ... };` (last identifier per declarator)."""
     start = source.index(f"struct {name} {{")
@@ -72,7 +83,7 @@ def main():
     args = parser.parse_args()
     tests = Path(__file__).resolve().parent
     driver = args.driver_source or tests.parent / 'radish'
-    graphics = (driver / 'rd_graphics.c').read_text()
+    graphics = read_graphics_sources(driver)
     helpers = (driver / 'rd_graphics_helpers.h').read_text()
     trace = (driver / 'rd_trace.c').read_text()
     resources = (driver / 'rd_resources.c').read_text()

@@ -17,7 +17,7 @@ def main():
     root = tests.parents[2]
     source = (tests.parent / 'radish/rd_graphics_helpers.h').read_text()
     commands = json.loads((args.build / 'compile_commands.json').read_text())
-    command = next(row for row in commands if row['file'].endswith('/rd_graphics.c'))
+    command = next(row for row in commands if row['file'].endswith('/rd_graphics_gmem.c'))
     definitions = [arg for arg in shlex.split(command['command']) if arg.startswith('-D')]
     with tempfile.TemporaryDirectory(prefix='radish-polygon-mode-') as temporary:
         directory = Path(temporary)

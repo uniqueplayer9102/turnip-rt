@@ -12,9 +12,9 @@ def main():
     parser.add_argument('--source', type=Path)
     args = parser.parse_args()
     tests = Path(__file__).resolve().parent
-    source = (args.source or tests.parent / 'radish/rd_graphics.c').read_text()
+    source = (args.source or tests.parent / 'radish/rd_graphics_gmem.c').read_text()
     functions = source[source.index('static const struct rd_draw *\nrd_gmem_first_clear('):
-                       source.index('\nstatic VkResult\nrd_execute_render_gmem(struct rd_device *device, const struct rd_render *render,')]
+                       source.index('\nVkResult\nrd_execute_render_gmem(struct rd_device *device, const struct rd_render *render,')]
     with tempfile.TemporaryDirectory(prefix='radish-gmem-clear-test-') as directory:
         directory = Path(directory)
         (directory / 'gmem_clear_under_test.h').write_text(functions + '\n')

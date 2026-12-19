@@ -67,7 +67,7 @@ def static_guards(root):
     assert re.search(r'case SpvOpExpectKHR:\s*vtn_copy_value\(b, w\[3\], w\[2\]\);', spirv)
     generator = (root / 'src/vulkan/util/vk_physical_device_features_gen.py').read_text()
     assert "'ShaderExpectAssumeFeatures'" in generator and "'shaderExpectAssume'" in generator
-    for source in ('rd_pipeline.c', 'rd_graphics.c'):
+    for source in ('rd_pipeline.c', 'rd_graphics_pipeline.c'):
         assert 'vk_pipeline_shader_stage_to_nir(' in (driver / source).read_text()
     return commands
 

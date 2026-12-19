@@ -6,7 +6,7 @@ import shlex
 import subprocess
 import tempfile
 
-from radish_correctness_unit_test import extract
+from radish_correctness_unit_test import extract, read_graphics_sources
 
 
 def main():
@@ -19,7 +19,7 @@ def main():
     include = tests.parents[2] / 'include'
     event = (driver / 'rd_event.c').read_text()
     cache = (driver / 'rd_pipeline_cache.cpp').read_text()
-    graphics = (driver / 'rd_graphics.c').read_text()
+    graphics = read_graphics_sources(driver)
     helpers = (driver / 'rd_graphics_helpers.h').read_text()
     resources = (driver / 'rd_resources.c').read_text()
     query = (driver / 'rd_query.c').read_text()
